@@ -1,0 +1,382 @@
+@file:OptIn(ExperimentalFoundationApi::class)
+
+package io.portfoliomanager.android.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.portfoliomanager.android.domain.CategoryPeriodTotal
+import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
+import io.portfoliomanager.android.ui.theme.categoryCardBg
+import io.portfoliomanager.android.ui.theme.parseHexColor
+
+/** 主页：顶栏日期/周期切换 + 周期收支结余条 + 支出/收入两段 3 列马卡龙分类卡片网格。 */
+@Composable
+fun HomeScreen(
+    state: MainUiState,
+    onSetDisplayCurrency: (String) -> Unit,
+    onCyclePeriod: () -> Unit,
+    onShiftAnchor: (Long) -> Unit,
+    onOpenEntry: (CalculatorEntryRequest) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    var showCurrencyPicker by remember { mutableStateOf(false) }
+    var expenseExpanded by rememberSaveable { mutableStateOf(true) }
+    var incomeExpanded by rememberSaveable { mutableStateOf(true) }
+    val expenseTotals = remember(state.homeCategoryTotals) {
+        state.homeCategoryTotals.filter { it.category.txType == TxType.EXPENSE }.sortedWith(compareBy({ it.category.sortOrder }, { it.category.id }))
+    }
+    val incomeTotals = remember(state.homeCategoryTotals) {
+        state.homeCategoryTotals.filter { it.category.txType == TxType.INCOME }.sortedWith(compareBy({ it.category.sortOrder }, { it.category.id }))
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(theme.pageBg),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        item(key = "home-top") {
+            Column(modifier = Modifier.statusBarsPadding()) {
+                LedgerTopBar(
+                    left = {
+                        Row(
+                            modifier = Modifier.clip(RoundedCornerShape(50)).combinedClickable(onClick = { showCurrencyPicker = true }),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "日常账本",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.primary,
+                            )
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "切换展示币种", tint = theme.primary, modifier = Modifier.size(20.dp))
+                        }
+                    },
+                    center = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { onShiftAnchor(-1L) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上一个周期", tint = theme.textMuted, modifier = Modifier.size(22.dp))
+                            }
+                            Text(
+                                text = formatHomeAnchorLabel(state.homePeriod, state.homeAnchorDate, state.todayDate),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .combinedClickable(onClick = onCyclePeriod)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.inkPrimary,
+                            )
+                            IconButton(onClick = { onShiftAnchor(1L) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下一个周期", tint = theme.textMuted, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    },
+                    right = {
+                        CircleIconButton(
+                            onClick = {
+                                onOpenEntry(
+                                    CalculatorEntryRequest(
+                                        presetType = TxType.EXPENSE,
+                                        presetDate = state.homeAnchorDate,
+                                    ),
+                                )
+                            },
+                            size = 36.dp,
+                            containerColor = theme.barBg,
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "快速记账", tint = theme.primary, modifier = Modifier.size(22.dp))
+                        }
+                    },
+                )
+                if (state.missingFxCurrencies.isNotEmpty()) {
+                    InfoBanner(
+                        text = "缺少汇率：${state.missingFxCurrencies.sorted().joinToString("、")}，按 1:1 估算",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        color = theme.expense,
+                    )
+                }
+            }
+        }
+
+        item(key = "period-summary") {
+            PeriodSummaryStrip(
+                state = state,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+
+        item(key = "expense-section") {
+            CategorySection(
+                title = "支出",
+                amountText = state.displayMoney(state.homeExpenseTotalCny),
+                amountColor = theme.expense,
+                expanded = expenseExpanded,
+                totals = expenseTotals,
+                formatAmount = { state.displayPlainMoney(it) },
+                onToggle = { expenseExpanded = !expenseExpanded },
+                onClick = { total ->
+                    onOpenEntry(
+                        CalculatorEntryRequest(
+                            presetType = TxType.EXPENSE,
+                            presetCategoryId = total.category.id,
+                            presetDate = state.homeAnchorDate,
+                        ),
+                    )
+                },
+            )
+        }
+
+        item(key = "income-section") {
+            CategorySection(
+                title = "收入",
+                amountText = state.displayMoney(state.homeIncomeTotalCny),
+                amountColor = theme.income,
+                expanded = incomeExpanded,
+                totals = incomeTotals,
+                formatAmount = { state.displayPlainMoney(it) },
+                onToggle = { incomeExpanded = !incomeExpanded },
+                onClick = { total ->
+                    onOpenEntry(
+                        CalculatorEntryRequest(
+                            presetType = TxType.INCOME,
+                            presetCategoryId = total.category.id,
+                            presetDate = state.homeAnchorDate,
+                        ),
+                    )
+                },
+            )
+        }
+
+        if (expenseTotals.isEmpty() && incomeTotals.isEmpty()) {
+            item(key = "home-empty") {
+                SectionCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    EmptyHint("当前没有可用分类。")
+                }
+            }
+        }
+    }
+
+    if (showCurrencyPicker) {
+        CurrencyPickerDialog(
+            state = state,
+            onDismiss = { showCurrencyPicker = false },
+            onSelect = { code ->
+                onSetDisplayCurrency(code)
+                showCurrencyPicker = false
+            },
+        )
+    }
+
+}
+
+/** 紧凑周期汇总条：支出 / 收入 / 结余三列等宽。 */
+@Composable
+private fun PeriodSummaryStrip(state: MainUiState, modifier: Modifier = Modifier) {
+    val theme = LocalLedgerTheme.current
+    val income = state.homeIncomeTotalCny
+    val expense = state.homeExpenseTotalCny
+    val balance = income - expense
+    val balanceColor = when {
+        balance > 0.0 -> theme.income
+        balance < 0.0 -> theme.expense
+        else -> theme.inkPrimary
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = theme.surface,
+        border = BorderStroke(1.dp, theme.hairline),
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SummaryColumn("支出", state.displayMoney(expense), theme.expense, Modifier.weight(1f))
+            SummaryColumn("收入", state.displayMoney(income), theme.income, Modifier.weight(1f))
+            SummaryColumn("结余", state.displayMoney(balance, signed = true), balanceColor, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun SummaryColumn(label: String, value: String, valueColor: Color, modifier: Modifier = Modifier) {
+    val theme = LocalLedgerTheme.current
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CategorySection(
+    title: String,
+    amountText: String,
+    amountColor: Color,
+    expanded: Boolean,
+    totals: List<CategoryPeriodTotal>,
+    formatAmount: (Double) -> String,
+    onToggle: () -> Unit,
+    onClick: (CategoryPeriodTotal) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onToggle)
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "$title $amountText",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = theme.inkPrimary,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(amountColor),
+            )
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = if (expanded) "折叠" else "展开",
+                tint = theme.textMuted,
+                modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f),
+            )
+        }
+        if (expanded) {
+            if (totals.isEmpty()) {
+                EmptyHint("暂无${title}分类", modifier = Modifier.padding(horizontal = 16.dp))
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    totals.chunked(3).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            rowItems.forEach { total ->
+                                MacaronCategoryCard(
+                                    total = total,
+                                    displayAmount = formatAmount(total.amountCny),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onClick(total) },
+                                )
+                            }
+                            repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacaronCategoryCard(
+    total: CategoryPeriodTotal,
+    displayAmount: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val category = total.category
+    val bg = categoryCardBg(category.cardBgHex, category.colorHex, theme.isDark)
+    val accent = parseHexColor(category.colorHex, theme.primary)
+    Column(
+        modifier = modifier
+            .height(112.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = category.name,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = theme.inkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(6.dp))
+        CategoryIcon(
+            iconKey = category.iconKey,
+            categoryName = category.name,
+            accentColor = accent,
+            size = 42.dp,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = displayAmount,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = theme.inkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 14.sp,
+        )
+    }
+}

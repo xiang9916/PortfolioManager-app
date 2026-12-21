@@ -1,0 +1,1302 @@
+package io.portfoliomanager.android.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import io.portfoliomanager.android.domain.Account
+import io.portfoliomanager.android.domain.AccountType
+import io.portfoliomanager.android.domain.Asset
+import io.portfoliomanager.android.domain.AssetIdentity
+import io.portfoliomanager.android.domain.AssetMarket
+import io.portfoliomanager.android.domain.Category
+import io.portfoliomanager.android.domain.DividendFetchMeta
+import io.portfoliomanager.android.domain.DividendFetchStatus
+import io.portfoliomanager.android.domain.DividendRecord
+import io.portfoliomanager.android.domain.FinancialPeriod
+import io.portfoliomanager.android.domain.FxRate
+import io.portfoliomanager.android.domain.Holding
+import io.portfoliomanager.android.domain.IncomePeriod
+import io.portfoliomanager.android.domain.LEDGER_SCHEMA_VERSION
+import io.portfoliomanager.android.domain.LedgerTransaction
+import io.portfoliomanager.android.domain.Pool
+import io.portfoliomanager.android.domain.QuarterlyReport
+import io.portfoliomanager.android.domain.Quote
+import io.portfoliomanager.android.domain.Snapshot
+import io.portfoliomanager.android.domain.SyncMeta
+import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.domain.ValuationEngine
+import java.util.Locale
+import java.util.UUID
+
+data class AppSnapshot(
+    val accounts: List<Account>,
+    val categories: List<Category>,
+    val transactions: List<LedgerTransaction>,
+    val assets: List<Asset>,
+    val holdings: List<Holding>,
+    val fxRates: List<FxRate>,
+    val quotes: List<Quote>,
+    val syncMeta: SyncMeta,
+)
+
+data class JsonImportReport(
+    val assetsImported: Int,
+    val holdingsImported: Int,
+    val quotesImported: Int,
+    val fxRatesImported: Int,
+    val accountsImported: Int,
+    val transactionsImported: Int,
+)
+
+data class CsvImportReport(
+    val format: CsvFormat,
+    val importedCount: Int,
+    val duplicateSkipped: Int,
+    val invalidSkipped: Int,
+    val warnings: List<String>,
+)
+
+data class XlsxImportReport(
+    val accountsImported: Int,
+    val categoriesImported: Int,
+    val recordsImported: Int,
+    val transfersImported: Int,
+    val adjustmentsImported: Int,
+    val feesImported: Int,
+    val duplicateSkipped: Int,
+    val invalidSkipped: Int,
+    val warnings: List<String>,
+)
+
+class LedgerRepository(private val helper: LedgerDatabaseHelper) {
+    constructor(context: Context) : this(LedgerDatabaseHelper(context))
+
+    fun close() {
+        helper.close()
+    }
+
+    @Synchronized
+    fun loadSnapshot(): AppSnapshot {
+        val db = helper.readableDatabase
+        val syncMeta = readSyncMeta(db)
+        return AppSnapshot(
+            accounts = readAccounts(db),
+            categories = readCategories(db),
+            transactions = readTransactions(db),
+            assets = readAssets(db),
+            holdings = readHoldings(db),
+            fxRates = readFxRates(db),
+            quotes = readQuotes(db),
+            syncMeta = syncMeta,
+        )
+    }
+
+    /** 持久化当前外观主题 id（sync_meta.theme_id）。 */
+    @Synchronized
+    fun setThemeId(themeId: String) {
+        val db = helper.writableDatabase
+        val values = ContentValues().apply {
+            put("key", "theme_id")
+            put("value", themeId)
+        }
+        db.insertWithOnConflict("sync_meta", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun upsertAccount(account: Account): Long {
+        val db = helper.writableDatabase
+        val existingByUuid = findIdBy(db, "ledger_accounts", "uuid", account.uuid)
+        val existingById = if (account.id > 0) findIdBy(db, "ledger_accounts", "id", account.id) else null
+        val values = accountValues(account)
+        return when {
+            existingByUuid != null -> {
+                db.update("ledger_accounts", values, "id = ?", arrayOf(existingByUuid.toString()))
+                existingByUuid
+            }
+            existingById != null -> {
+                db.update("ledger_accounts", values, "id = ?", arrayOf(existingById.toString()))
+                existingById
+            }
+            else -> {
+                if (account.id > 0) values.put("id", account.id)
+                db.insertOrThrow("ledger_accounts", null, values)
+            }
+        }
+    }
+
+    @Synchronized
+    fun softDeleteAccount(accountId: Long, deletedAt: Long = System.currentTimeMillis()): Int {
+        val values = ContentValues().apply {
+            put("deleted_at", deletedAt)
+            put("updated_at", deletedAt)
+        }
+        return helper.writableDatabase.update(
+            "ledger_accounts", values, "id = ?", arrayOf(accountId.toString()),
+        )
+    }
+
+    @Synchronized
+    fun upsertCategory(category: Category): Long {
+        val db = helper.writableDatabase
+        val existingByUuid = findIdBy(db, "ledger_categories", "uuid", category.uuid)
+        val existingById = if (category.id > 0) findIdBy(db, "ledger_categories", "id", category.id) else null
+        val values = categoryValues(category)
+        return when {
+            existingByUuid != null -> {
+                db.update("ledger_categories", values, "id = ?", arrayOf(existingByUuid.toString()))
+                existingByUuid
+            }
+            existingById != null -> {
+                db.update("ledger_categories", values, "id = ?", arrayOf(existingById.toString()))
+                existingById
+            }
+            else -> {
+                if (category.id > 0) values.put("id", category.id)
+                db.insertOrThrow("ledger_categories", null, values)
+            }
+        }
+    }
+
+    @Synchronized
+    fun addOrUpdateTransaction(transaction: LedgerTransaction): Long {
+        val db = helper.writableDatabase
+        val existingByUuid = findIdBy(db, "ledger_transactions", "uuid", transaction.uuid)
+        val existingById = if (transaction.id > 0) findIdBy(db, "ledger_transactions", "id", transaction.id) else null
+        val values = transactionValues(transaction)
+        return when {
+            existingByUuid != null -> {
+                db.update("ledger_transactions", values, "id = ?", arrayOf(existingByUuid.toString()))
+                existingByUuid
+            }
+            existingById != null -> {
+                db.update("ledger_transactions", values, "id = ?", arrayOf(existingById.toString()))
+                existingById
+            }
+            else -> {
+                if (transaction.id > 0) values.put("id", transaction.id)
+                db.insertOrThrow("ledger_transactions", null, values)
+            }
+        }
+    }
+
+    @Synchronized
+    fun softDeleteTransaction(transactionId: Long, deletedAt: Long = System.currentTimeMillis()): Int {
+        val values = ContentValues().apply {
+            put("deleted_at", deletedAt)
+            put("updated_at", deletedAt)
+        }
+        return helper.writableDatabase.update(
+            "ledger_transactions", values, "id = ?", arrayOf(transactionId.toString()),
+        )
+    }
+
+    @Synchronized
+    fun upsertSecurityHolding(asset: Asset, holding: Holding, quote: Quote? = null): Long {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val normalized = normalizeAsset(asset)
+            val assetId = upsertAssetRow(db, normalized)
+            upsertHoldingRow(db, holding.copy(assetKey = normalized.key))
+            if (quote != null) upsertQuoteRow(db, quote)
+            db.setTransactionSuccessful()
+            return assetId
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun deleteSecurityHolding(assetKey: String): Int {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            var count = 0
+            count += db.delete("holdings", "asset_key = ?", arrayOf(assetKey))
+            count += db.delete("quotes", "asset_key = ?", arrayOf(assetKey))
+            count += db.delete("dividends", "asset_key = ?", arrayOf(assetKey))
+            count += db.delete("dividend_fetch_meta", "asset_key = ?", arrayOf(assetKey))
+            count += db.delete("assets", "key = ?", arrayOf(assetKey))
+            db.setTransactionSuccessful()
+            return count
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun upsertQuote(quote: Quote): Long {
+        val db = helper.writableDatabase
+        val rowId = db.insertWithOnConflict("quotes", null, quoteValues(quote), SQLiteDatabase.CONFLICT_REPLACE)
+        if (rowId == -1L) throw IllegalStateException("Unable to upsert quote for ${quote.symbol}")
+        return rowId
+    }
+
+    @Synchronized
+    fun upsertFxRate(rate: FxRate): Long {
+        val currency = rate.currency.trim().uppercase(Locale.ROOT)
+        require(currency.isNotEmpty()) { "FX currency must not be blank" }
+        val values = ContentValues().apply {
+            put("currency", currency)
+            put("rate_to_cny", rate.rateToCny)
+            put("as_of_date", rate.asOfDate)
+            if (rate.source == null) putNull("source") else put("source", rate.source)
+        }
+        val db = helper.writableDatabase
+        val rowId = db.insertWithOnConflict("fx_rates", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        if (rowId == -1L) throw IllegalStateException("Unable to upsert FX rate for $currency")
+        return rowId
+    }
+
+    @Synchronized
+    fun exportBackupJson(): String {
+        val db = helper.readableDatabase
+        val bundle = PortfolioBackupBundle(
+            schemaVersion = PortfolioBackupCodec.SCHEMA_VERSION,
+            assets = readAssets(db),
+            holdings = readHoldings(db),
+            snapshots = readSnapshots(db),
+            incomePeriods = readIncomePeriods(db),
+            quarterlyReports = readQuarterlyReports(db),
+            fxRates = readFxRates(db),
+            quotes = readQuotes(db),
+            dividends = readDividends(db),
+            dividendFetchMeta = readDividendFetchMeta(db),
+            ledgerExtension = LedgerExtension(
+                ledgerSchemaVersion = LEDGER_SCHEMA_VERSION,
+                syncMeta = readSyncMeta(db),
+                accounts = readAccounts(db),
+                categories = readCategories(db),
+                transactions = readTransactions(db),
+            ),
+        )
+        return PortfolioBackupCodec.encode(bundle)
+    }
+
+    @Synchronized
+    fun importBackupJson(
+        jsonText: String,
+        clearPortfolio: Boolean = false,
+        clearLedger: Boolean = false,
+    ): JsonImportReport {
+        // Parse and validate the complete document before opening the write transaction.
+        val bundle = PortfolioBackupCodec.decode(jsonText)
+        val assets = dedupeBy(bundle.assets) { it.key }
+        val holdings = dedupeBy(bundle.holdings) { it.assetKey }
+        val snapshots = dedupeBy(bundle.snapshots) { it.date }
+        val incomePeriods = dedupeBy(bundle.incomePeriods) { it.period.wireValue to it.periodEnd }
+        val quarterlyReports = dedupeBy(bundle.quarterlyReports) { it.periodEnd }
+        val fxRates = dedupeBy(bundle.fxRates) { it.currency.uppercase(Locale.ROOT) }
+        val quotes = dedupeBy(bundle.quotes) { it.symbol }
+        val dividends = dedupeBy(bundle.dividends) { it.assetKey to it.exDate }
+        val fetchMeta = dedupeBy(bundle.dividendFetchMeta) { it.assetKey }
+
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (clearPortfolio) clearPortfolioTables(db)
+            if (clearLedger) clearLedgerTables(db)
+
+            for (asset in assets) upsertAssetRow(db, normalizeAsset(asset))
+            for (holding in holdings) upsertHoldingRow(db, holding)
+            for (snapshot in snapshots) upsertSnapshotRow(db, snapshot)
+            for (period in incomePeriods) upsertIncomePeriodRow(db, period)
+            for (report in quarterlyReports) upsertQuarterlyReportRow(db, report)
+            for (rate in fxRates) upsertFxRateRow(db, rate)
+            for (quote in quotes) upsertQuoteRow(db, quote)
+            for (dividend in dividends) upsertDividendRow(db, dividend)
+            for (meta in fetchMeta) upsertDividendMetaRow(db, meta)
+
+            var accountsImported = 0
+            var transactionsImported = 0
+            val extension = bundle.ledgerExtension
+            if (extension != null) {
+                val merged = mergeLedger(db, extension)
+                accountsImported = merged.first
+                transactionsImported = merged.second
+            }
+            updateSyncMetaAfterImport(db, extension, clearLedger)
+            db.setTransactionSuccessful()
+            return JsonImportReport(
+                assetsImported = assets.size,
+                holdingsImported = holdings.size,
+                quotesImported = quotes.size,
+                fxRatesImported = fxRates.size,
+                accountsImported = accountsImported,
+                transactionsImported = transactionsImported,
+            )
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun exportTransactionsCsv(): String {
+        val db = helper.readableDatabase
+        val accounts = readAccounts(db).associateBy { it.id }
+        val categories = readCategories(db).associateBy { it.id }
+        val transactions = readTransactions(db).filter { it.deletedAt == null }
+        return exportTransactionsCsv(transactions, accounts, categories)
+    }
+
+    @Synchronized
+    fun exportHoldingsCsv(): String {
+        val db = helper.readableDatabase
+        val assets = readAssets(db)
+        val assetsByKey = assets.associateBy { it.key }
+        val holdings = readHoldings(db)
+        val quotes = readQuotes(db).associateBy { it.symbol }
+        val fxRates = ValuationEngine.fxRateMap(readFxRates(db))
+        val valuation = ValuationEngine.valueSecurities(holdings, assets, quotes, fxRates)
+        val rows = valuation.positions.map { position ->
+            HoldingValuation(
+                assetKey = position.assetKey,
+                quantity = position.quantity,
+                costBasis = position.costBasis,
+                currency = position.currency,
+                latestPrice = position.quotePrice,
+                latestPriceDate = position.quoteDate,
+                marketValueLocal = position.marketValueLocal,
+                marketValueCny = position.marketValueCny,
+                unrealizedPnlCny = position.unrealizedPnlCny,
+                quotePrice = position.quotePrice,
+                quoteDate = position.quoteDate,
+                asOfDate = holdings.firstOrNull { it.assetKey == position.assetKey }?.asOfDate ?: "",
+                costCny = position.costCny,
+                name = position.name,
+                market = position.market,
+                pool = position.pool,
+            )
+        }
+        return exportHoldingsCsv(rows, assetsByKey)
+    }
+
+    @Synchronized
+    fun importCsvBytes(bytes: ByteArray, defaultAccountId: Long): CsvImportReport {
+        val text = decodeCsvBytes(bytes)
+        val preview = parseTransactionsCsv(text)
+        val warnings = preview.warnings.toMutableList()
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val now = System.currentTimeMillis()
+            val allAccounts = readAccounts(db)
+            val activeAccounts = allAccounts.filter { it.deletedAt == null }
+            val accountsByName = LinkedHashMap<String, Account>()
+            for (account in activeAccounts) {
+                val key = account.name.trim().lowercase(Locale.ROOT)
+                if (key.isNotEmpty() && !accountsByName.containsKey(key)) accountsByName[key] = account
+            }
+            val defaultAccount = activeAccounts.firstOrNull { it.id == defaultAccountId }
+            val activeCategories = readCategories(db).filter { it.deletedAt == null }.toMutableList()
+            var importedCount = 0
+            var duplicateSkipped = 0
+            var invalidSkipped = preview.skippedCount
+
+            fun categoryIdFor(parsed: ParsedCsvTransaction): Long? {
+                val name = parsed.categoryName.trim()
+                if (name.isEmpty() || parsed.txType == TxType.TRANSFER) return null
+                val existing = activeCategories.firstOrNull {
+                    it.name.trim().equals(name, ignoreCase = true) && it.txType == parsed.txType
+                }
+                if (existing != null) return existing.id
+                val sortOrder = (activeCategories.filter { it.txType == parsed.txType }
+                    .maxOfOrNull { it.sortOrder } ?: -1) + 1
+                val fresh = Category(
+                    id = 0,
+                    uuid = UUID.randomUUID().toString(),
+                    name = name,
+                    txType = parsed.txType,
+                    iconKey = "label",
+                    colorHex = "#90A4AE",
+                    sortOrder = sortOrder,
+                    isPreset = false,
+                    updatedAt = now,
+                    deletedAt = null,
+                )
+                val id = db.insertOrThrow("ledger_categories", null, categoryValues(fresh))
+                activeCategories += fresh.copy(id = id)
+                return id
+            }
+
+            for (parsed in preview.rows) {
+                val accountNameKey = parsed.accountName.trim().lowercase(Locale.ROOT)
+                val matchedAccount = if (accountNameKey.isNotEmpty()) accountsByName[accountNameKey] else null
+                val account = matchedAccount ?: defaultAccount
+                if (account == null) {
+                    invalidSkipped++
+                    warnings += "无法匹配账户「${parsed.accountName}」且默认账户不存在，已跳过"
+                    continue
+                }
+                if (accountNameKey.isNotEmpty() && matchedAccount == null) {
+                    warnings += "未找到账户「${parsed.accountName}」，已使用默认账户"
+                }
+                if (!parsed.amount.isFinite()) {
+                    invalidSkipped++
+                    warnings += "金额非法，已跳过"
+                    continue
+                }
+                var toAccountId: Long? = null
+                val toName = parsed.toAccountName?.trim().orEmpty()
+                if (toName.isNotEmpty()) {
+                    toAccountId = accountsByName[toName.lowercase(Locale.ROOT)]?.id
+                    if (toAccountId == null) {
+                        warnings += "未找到转入账户「$toName」，已留空"
+                    }
+                }
+                val categoryId = categoryIdFor(parsed)
+
+                val incomingUuid = parsed.uuid?.trim()?.takeIf { it.isNotEmpty() }
+                if (incomingUuid != null) {
+                    if (findIdBy(db, "ledger_transactions", "uuid", incomingUuid) != null) {
+                        duplicateSkipped++
+                        continue
+                    }
+                } else if (hasEquivalentTransaction(db, parsed, account.id, toAccountId, categoryId)) {
+                    duplicateSkipped++
+                    continue
+                }
+
+                val uuid = incomingUuid ?: UUID.randomUUID().toString()
+                val currency = parsed.currency.trim().ifEmpty { "CNY" }
+                val tx = LedgerTransaction(
+                    id = 0,
+                    uuid = uuid,
+                    txType = parsed.txType,
+                    accountId = account.id,
+                    toAccountId = toAccountId,
+                    categoryId = categoryId,
+                    amount = parsed.amount,
+                    currency = currency,
+                    toAmount = parsed.toAmount,
+                    toCurrency = parsed.toCurrency,
+                    date = parsed.date,
+                    timestampMillis = parsed.timestampMillis,
+                    note = parsed.note,
+                    tags = parsed.tags,
+                    linkedAssetKey = parsed.linkedAssetKey,
+                    updatedAt = now,
+                    deletedAt = null,
+                    subcategory = parsed.subcategory,
+                )
+                db.insertOrThrow("ledger_transactions", null, transactionValues(tx))
+                importedCount++
+            }
+            db.setTransactionSuccessful()
+            return CsvImportReport(
+                format = preview.format,
+                importedCount = importedCount,
+                duplicateSkipped = duplicateSkipped,
+                invalidSkipped = invalidSkipped,
+                warnings = warnings,
+            )
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun clearPortfolioTables(db: SQLiteDatabase) {
+        for (table in listOf(
+            "holdings", "quotes", "dividends", "dividend_fetch_meta", "snapshots",
+            "income_periods", "quarterly_reports", "fx_rates", "assets",
+        )) {
+            db.delete(table, null, null)
+        }
+    }
+
+    private fun clearLedgerTables(db: SQLiteDatabase) {
+        db.delete("ledger_transactions", null, null)
+        db.delete("ledger_categories", null, null)
+        db.delete("ledger_accounts", null, null)
+    }
+
+    @Synchronized
+    fun importBudgetXlsxBytes(bytes: ByteArray, clearLedger: Boolean = false): XlsxImportReport {
+        // Parse and validate the complete workbook before opening the write transaction.
+        val parsed = BudgetXlsxCodec.parse(bytes)
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (clearLedger) clearLedgerTables(db)
+            val now = System.currentTimeMillis()
+            val accountIdByUuid = HashMap<String, Long>()
+            for (account in parsed.accounts) {
+                val existing = findLocalByUuid(db, "ledger_accounts", account.uuid)
+                val id = if (existing == null) {
+                    db.insertOrThrow("ledger_accounts", null, accountValues(account))
+                } else {
+                    db.update("ledger_accounts", accountValues(account), "id = ?", arrayOf(existing.id.toString()))
+                    existing.id
+                }
+                accountIdByUuid[account.uuid] = id
+            }
+            val categoryIdByUuid = HashMap<String, Long>()
+            for (category in parsed.categories) {
+                val existing = findLocalByUuid(db, "ledger_categories", category.uuid)
+                val id = if (existing == null) {
+                    db.insertOrThrow("ledger_categories", null, categoryValues(category))
+                } else {
+                    db.update("ledger_categories", categoryValues(category), "id = ?", arrayOf(existing.id.toString()))
+                    existing.id
+                }
+                categoryIdByUuid[category.uuid] = id
+            }
+            val activeLocalAccounts = readAccounts(db).filter { it.deletedAt == null }
+            val importedDefault = parsed.accounts
+                .filter { it.deletedAt == null }
+                .sortedWith(compareBy<Account> { it.sortOrder }.thenBy { it.uuid })
+                .firstNotNullOfOrNull { accountIdByUuid[it.uuid] }
+            val localDefault = activeLocalAccounts
+                .sortedWith(compareBy<Account> { it.sortOrder }.thenBy { it.id })
+                .firstOrNull()?.id
+            val fallbackAccountId: Long = importedDefault ?: localDefault ?: run {
+                val fallbackUuid = "budget-acc:fallback"
+                val existing = findIdBy(db, "ledger_accounts", "uuid", fallbackUuid)
+                if (existing != null) {
+                    existing
+                } else {
+                    val fallback = Account(
+                        id = 0L,
+                        uuid = fallbackUuid,
+                        name = "导入默认账户",
+                        type = AccountType.DEBIT,
+                        currency = "CNY",
+                        updatedAt = now,
+                        includeInAssets = true,
+                    )
+                    db.insertOrThrow("ledger_accounts", null, accountValues(fallback))
+                }
+            }
+            val accountsByName = HashMap<String, Long>()
+            for (account in activeLocalAccounts) {
+                accountsByName.putIfAbsent(account.name.trim().lowercase(Locale.ROOT), account.id)
+            }
+            var recordsImported = 0
+            var transfersImported = 0
+            var adjustmentsImported = 0
+            var feesImported = 0
+            var duplicateSkipped = 0
+            for (tx in parsed.transactions) {
+                if (findIdBy(db, "ledger_transactions", "uuid", tx.uuid) != null) {
+                    duplicateSkipped++
+                    continue
+                }
+                val accountId = tx.accountUuid?.let { accountIdByUuid[it] }
+                    ?: tx.accountNameHint?.trim()?.lowercase(Locale.ROOT)?.let { accountsByName[it] }
+                    ?: fallbackAccountId
+                val toAccountId = tx.toAccountUuid?.let { accountIdByUuid[it] }
+                val categoryId = tx.categoryUuid?.let { categoryIdByUuid[it] }
+                val ledgerTx = LedgerTransaction(
+                    id = 0L,
+                    uuid = tx.uuid,
+                    txType = tx.txType,
+                    accountId = accountId,
+                    toAccountId = toAccountId,
+                    categoryId = categoryId,
+                    amount = tx.amount,
+                    currency = tx.currency,
+                    toAmount = tx.toAmount,
+                    toCurrency = tx.toCurrency,
+                    date = tx.date,
+                    timestampMillis = tx.timestampMillis,
+                    note = tx.note,
+                    tags = tx.tags,
+                    linkedAssetKey = null,
+                    updatedAt = tx.updatedAt,
+                    deletedAt = null,
+                    subcategory = tx.subcategory,
+                )
+                db.insertOrThrow("ledger_transactions", null, transactionValues(ledgerTx))
+                when (tx.kind) {
+                    BudgetXlsxTxKind.RECORD -> recordsImported++
+                    BudgetXlsxTxKind.TRANSFER -> transfersImported++
+                    BudgetXlsxTxKind.ADJUSTMENT -> adjustmentsImported++
+                    BudgetXlsxTxKind.FEE -> feesImported++
+                }
+            }
+            db.setTransactionSuccessful()
+            return XlsxImportReport(
+                accountsImported = parsed.accounts.size,
+                categoriesImported = parsed.categories.size,
+                recordsImported = recordsImported,
+                transfersImported = transfersImported,
+                adjustmentsImported = adjustmentsImported,
+                feesImported = feesImported,
+                duplicateSkipped = duplicateSkipped,
+                invalidSkipped = parsed.invalidSkipped,
+                warnings = parsed.warnings,
+            )
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun mergeLedger(db: SQLiteDatabase, extension: LedgerExtension): Pair<Int, Int> {
+        val accountIdMap = HashMap<Long, Long>()
+        val categoryIdMap = HashMap<Long, Long>()
+        var accountsImported = 0
+        var transactionsImported = 0
+
+        for (account in extension.accounts) {
+            val existing = findLocalByUuid(db, "ledger_accounts", account.uuid)
+            if (existing == null) {
+                val newId = db.insertOrThrow("ledger_accounts", null, accountValues(account))
+                accountIdMap[account.id] = newId
+                accountsImported++
+            } else {
+                accountIdMap[account.id] = existing.id
+                if (account.updatedAt >= existing.updatedAt) {
+                    db.update(
+                        "ledger_accounts", accountValues(account), "id = ?",
+                        arrayOf(existing.id.toString()),
+                    )
+                    accountsImported++
+                }
+            }
+        }
+
+        for (category in extension.categories) {
+            val existing = findLocalByUuid(db, "ledger_categories", category.uuid)
+            if (existing == null) {
+                val newId = db.insertOrThrow("ledger_categories", null, categoryValues(category))
+                categoryIdMap[category.id] = newId
+            } else {
+                categoryIdMap[category.id] = existing.id
+                if (category.updatedAt >= existing.updatedAt) {
+                    db.update(
+                        "ledger_categories", categoryValues(category), "id = ?",
+                        arrayOf(existing.id.toString()),
+                    )
+                }
+            }
+        }
+
+        for (transaction in extension.transactions) {
+            val existing = findLocalByUuid(db, "ledger_transactions", transaction.uuid)
+            if (existing != null && transaction.updatedAt < existing.updatedAt) continue
+            val mapped = transaction.copy(
+                accountId = accountIdMap[transaction.accountId] ?: transaction.accountId,
+                toAccountId = transaction.toAccountId?.let { accountIdMap[it] ?: it },
+                categoryId = transaction.categoryId?.let { categoryIdMap[it] ?: it },
+            )
+            if (existing == null) {
+                db.insertOrThrow("ledger_transactions", null, transactionValues(mapped))
+            } else {
+                db.update(
+                    "ledger_transactions", transactionValues(mapped), "id = ?",
+                    arrayOf(existing.id.toString()),
+                )
+            }
+            transactionsImported++
+        }
+        return accountsImported to transactionsImported
+    }
+
+    private fun updateSyncMetaAfterImport(db: SQLiteDatabase, extension: LedgerExtension?, clearLedger: Boolean) {
+        val local = readSyncMeta(db)
+        var deviceId = local.deviceId
+        var lastSyncAt = local.lastSyncAt
+        var schemaVersion = local.schemaVersion
+        if (clearLedger) {
+            lastSyncAt = extension?.syncMeta?.lastSyncAt
+            if (extension != null && extension.syncMeta.deviceId.isNotBlank()) {
+                deviceId = extension.syncMeta.deviceId
+            }
+        } else if (extension != null) {
+            val incoming = extension.syncMeta.lastSyncAt
+            if (incoming != null && (lastSyncAt == null || incoming > lastSyncAt)) lastSyncAt = incoming
+        }
+        if (clearLedger && extension != null && extension.syncMeta.schemaVersion > 0) {
+            schemaVersion = extension.syncMeta.schemaVersion
+        }
+        if (deviceId.isBlank()) deviceId = UUID.randomUUID().toString()
+        if (schemaVersion <= 0) schemaVersion = LEDGER_SCHEMA_VERSION
+        writeSyncMeta(db, deviceId, lastSyncAt, schemaVersion, local.themeId)
+    }
+
+    private fun hasEquivalentTransaction(
+        db: SQLiteDatabase,
+        parsed: ParsedCsvTransaction,
+        accountId: Long,
+        toAccountId: Long?,
+        categoryId: Long?,
+    ): Boolean {
+        val selection = "deleted_at IS NULL AND tx_type = ? AND account_id = ? AND date = ? " +
+            "AND timestamp_millis = ? AND amount = ? AND currency = ? " +
+            "AND IFNULL(to_account_id, -1) = ? AND IFNULL(category_id, -1) = ? " +
+            "AND note = ? AND IFNULL(linked_asset_key, '') = ? " +
+            "AND IFNULL(subcategory, '') = ?"
+        val args = arrayOf(
+            parsed.txType.name,
+            accountId.toString(),
+            parsed.date,
+            parsed.timestampMillis.toString(),
+            parsed.amount.toString(),
+            parsed.currency.trim().ifEmpty { "CNY" },
+            (toAccountId ?: -1L).toString(),
+            (categoryId ?: -1L).toString(),
+            parsed.note,
+            parsed.linkedAssetKey ?: "",
+            parsed.subcategory ?: "",
+        )
+        db.query("ledger_transactions", arrayOf("id"), selection, args, null, null, null, "1").use { cursor ->
+            return cursor.moveToFirst()
+        }
+    }
+}
+
+// ---- SQLite read helpers ----
+
+private fun readSyncMeta(db: SQLiteDatabase): SyncMeta {
+    val values = HashMap<String, String>()
+    db.query("sync_meta", arrayOf("key", "value"), null, null, null, null, null).use { cursor ->
+        while (cursor.moveToNext()) values[cursor.getString(0)] = cursor.getString(1)
+    }
+    return SyncMeta(
+        deviceId = values["device_id"] ?: "",
+        lastSyncAt = values["last_sync_at"]?.toLongOrNull(),
+        schemaVersion = values["schema_version"]?.toIntOrNull() ?: LEDGER_SCHEMA_VERSION,
+        themeId = values["theme_id"]?.takeIf { it.isNotBlank() } ?: "classic_yellow",
+    )
+}
+
+private fun writeSyncMeta(
+    db: SQLiteDatabase,
+    deviceId: String,
+    lastSyncAt: Long?,
+    schemaVersion: Int,
+    themeId: String,
+) {
+    fun put(key: String, value: String) {
+        val values = ContentValues().apply {
+            put("key", key)
+            put("value", value)
+        }
+        db.insertWithOnConflict("sync_meta", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    put("device_id", deviceId)
+    put("schema_version", schemaVersion.toString())
+    put("theme_id", themeId)
+    if (lastSyncAt == null) {
+        db.delete("sync_meta", "key = ?", arrayOf("last_sync_at"))
+    } else {
+        put("last_sync_at", lastSyncAt.toString())
+    }
+}
+
+private fun readAccounts(db: SQLiteDatabase): List<Account> {
+    val result = ArrayList<Account>()
+    db.query("ledger_accounts", null, null, null, null, null, "sort_order ASC, id ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            val rawType = cursor.getString(cursor.getColumnIndexOrThrow("type"))
+            val type = AccountType.entries.firstOrNull { it.name.equals(rawType, ignoreCase = true) } ?: AccountType.CASH
+            val includeIndex = cursor.getColumnIndex("include_in_assets")
+            val includeInAssets = if (includeIndex >= 0 && !cursor.isNull(includeIndex)) {
+                cursor.getInt(includeIndex) != 0
+            } else {
+                true
+            }
+            result += Account(
+                id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                uuid = cursor.getString(cursor.getColumnIndexOrThrow("uuid")),
+                name = cursor.getString(cursor.getColumnIndexOrThrow("name")),
+                type = type,
+                currency = cursor.getString(cursor.getColumnIndexOrThrow("currency")),
+                initialBalance = cursor.getDouble(cursor.getColumnIndexOrThrow("initial_balance")),
+                creditLimit = cursor.getDoubleOrNull("credit_limit"),
+                colorHex = cursor.getString(cursor.getColumnIndexOrThrow("color_hex")),
+                sortOrder = cursor.getInt(cursor.getColumnIndexOrThrow("sort_order")),
+                archived = cursor.getInt(cursor.getColumnIndexOrThrow("archived")) != 0,
+                updatedAt = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at")),
+                deletedAt = cursor.getLongOrNull("deleted_at"),
+                cardTail = cursor.getStringOrNull("card_tail") ?: "",
+                includeInAssets = includeInAssets,
+            )
+        }
+    }
+    return result
+}
+
+private fun readCategories(db: SQLiteDatabase): List<Category> {
+    val result = ArrayList<Category>()
+    db.query("ledger_categories", null, null, null, null, null, "sort_order ASC, id ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            val rawType = cursor.getString(cursor.getColumnIndexOrThrow("tx_type"))
+            val txType = TxType.entries.firstOrNull { it.name.equals(rawType, ignoreCase = true) } ?: TxType.EXPENSE
+            result += Category(
+                id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                uuid = cursor.getString(cursor.getColumnIndexOrThrow("uuid")),
+                name = cursor.getString(cursor.getColumnIndexOrThrow("name")),
+                txType = txType,
+                iconKey = cursor.getString(cursor.getColumnIndexOrThrow("icon_key")),
+                colorHex = cursor.getString(cursor.getColumnIndexOrThrow("color_hex")),
+                sortOrder = cursor.getInt(cursor.getColumnIndexOrThrow("sort_order")),
+                isPreset = cursor.getInt(cursor.getColumnIndexOrThrow("is_preset")) != 0,
+                updatedAt = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at")),
+                deletedAt = cursor.getLongOrNull("deleted_at"),
+                cardBgHex = cursor.getStringOrNull("card_bg_hex")
+                    ?.takeIf { it.isNotBlank() } ?: "#FFF9EB",
+            )
+        }
+    }
+    return result
+}
+
+private fun readTransactions(db: SQLiteDatabase): List<LedgerTransaction> {
+    val result = ArrayList<LedgerTransaction>()
+    db.query(
+        "ledger_transactions", null, null, null, null, null,
+        "timestamp_millis ASC, id ASC",
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            val rawType = cursor.getString(cursor.getColumnIndexOrThrow("tx_type"))
+            val txType = TxType.entries.firstOrNull { it.name.equals(rawType, ignoreCase = true) } ?: TxType.EXPENSE
+            result += LedgerTransaction(
+                id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                uuid = cursor.getString(cursor.getColumnIndexOrThrow("uuid")),
+                txType = txType,
+                accountId = cursor.getLong(cursor.getColumnIndexOrThrow("account_id")),
+                toAccountId = cursor.getLongOrNull("to_account_id"),
+                categoryId = cursor.getLongOrNull("category_id"),
+                amount = cursor.getDouble(cursor.getColumnIndexOrThrow("amount")),
+                currency = cursor.getString(cursor.getColumnIndexOrThrow("currency")),
+                toAmount = cursor.getDoubleOrNull("to_amount"),
+                toCurrency = cursor.getStringOrNull("to_currency"),
+                date = cursor.getString(cursor.getColumnIndexOrThrow("date")),
+                timestampMillis = cursor.getLong(cursor.getColumnIndexOrThrow("timestamp_millis")),
+                note = cursor.getString(cursor.getColumnIndexOrThrow("note")),
+                tags = decodeTags(cursor.getStringOrNull("tags")),
+                linkedAssetKey = cursor.getStringOrNull("linked_asset_key"),
+                updatedAt = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at")),
+                deletedAt = cursor.getLongOrNull("deleted_at"),
+                subcategory = cursor.getStringOrNull("subcategory")
+                    ?.takeIf { it.isNotBlank() },
+            )
+        }
+    }
+    return result
+}
+
+private fun readAssets(db: SQLiteDatabase): List<Asset> {
+    val result = ArrayList<Asset>()
+    db.query("assets", null, null, null, null, null, "key ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            val rawMarket = cursor.getStringOrNull("market")
+            val market = rawMarket?.let { raw ->
+                AssetMarket.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                    ?: AssetMarket.canonical(raw)
+            }
+            val pool = parsePool(cursor.getStringOrNull("pool"))
+            result += Asset(
+                id = cursor.getLongOrNull("id"),
+                key = cursor.getString(cursor.getColumnIndexOrThrow("key")),
+                name = cursor.getString(cursor.getColumnIndexOrThrow("name")),
+                ticker = cursor.getStringOrNull("ticker"),
+                market = market,
+                assetClass = cursor.getStringOrNull("asset_class"),
+                pool = pool,
+                currency = cursor.getString(cursor.getColumnIndexOrThrow("currency")),
+                source = cursor.getStringOrNull("source"),
+                feeRate = cursor.getDoubleOrNull("fee_rate"),
+                sortOrder = cursor.getDoubleOrNull("sort_order"),
+            )
+        }
+    }
+    return result
+}
+
+private fun readHoldings(db: SQLiteDatabase): List<Holding> {
+    val result = ArrayList<Holding>()
+    db.query("holdings", null, null, null, null, null, "asset_key ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            result += Holding(
+                id = cursor.getLongOrNull("id"),
+                assetKey = cursor.getString(cursor.getColumnIndexOrThrow("asset_key")),
+                quantity = cursor.getDouble(cursor.getColumnIndexOrThrow("quantity")),
+                costBasis = cursor.getDouble(cursor.getColumnIndexOrThrow("cost_basis")),
+                currency = cursor.getString(cursor.getColumnIndexOrThrow("currency")),
+                asOfDate = cursor.getString(cursor.getColumnIndexOrThrow("as_of_date")),
+            )
+        }
+    }
+    return result
+}
+
+private fun readSnapshots(db: SQLiteDatabase): List<Snapshot> {
+    val result = ArrayList<Snapshot>()
+    db.query("snapshots", null, null, null, null, null, "date ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            result += Snapshot(
+                id = cursor.getLongOrNull("id"),
+                date = cursor.getString(cursor.getColumnIndexOrThrow("date")),
+                totalValue = cursor.getDouble(cursor.getColumnIndexOrThrow("total_value")),
+                domesticValue = cursor.getDouble(cursor.getColumnIndexOrThrow("domestic_value")),
+                overseasValue = cursor.getDouble(cursor.getColumnIndexOrThrow("overseas_value")),
+            )
+        }
+    }
+    return result
+}
+
+private fun readIncomePeriods(db: SQLiteDatabase): List<IncomePeriod> {
+    val result = ArrayList<IncomePeriod>()
+    db.query("income_periods", null, null, null, null, null, "period_end ASC, id ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            val rawPeriod = cursor.getString(cursor.getColumnIndexOrThrow("period"))
+            val period = FinancialPeriod.entries.firstOrNull { it.wireValue == rawPeriod } ?: continue
+            result += IncomePeriod(
+                id = cursor.getLongOrNull("id"),
+                period = period,
+                periodEnd = cursor.getString(cursor.getColumnIndexOrThrow("period_end")),
+                dividends = cursor.getDouble(cursor.getColumnIndexOrThrow("dividends")),
+                realizedPnl = cursor.getDouble(cursor.getColumnIndexOrThrow("realized_pnl")),
+                source = cursor.getStringOrNull("source"),
+            )
+        }
+    }
+    return result
+}
+
+private fun readQuarterlyReports(db: SQLiteDatabase): List<QuarterlyReport> {
+    val result = ArrayList<QuarterlyReport>()
+    db.query("quarterly_reports", null, null, null, null, null, "period_end ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            result += QuarterlyReport(
+                id = cursor.getLongOrNull("id"),
+                periodEnd = cursor.getString(cursor.getColumnIndexOrThrow("period_end")),
+                marketValue = cursor.getDoubleOrNull("market_value"),
+                totalCost = cursor.getDoubleOrNull("total_cost"),
+                interestDomestic = cursor.getDoubleOrNull("interest_domestic"),
+                interestOverseas = cursor.getDoubleOrNull("interest_overseas"),
+                dividendDomestic = cursor.getDoubleOrNull("dividend_domestic"),
+                dividendOverseas = cursor.getDoubleOrNull("dividend_overseas"),
+                capitalGainDomestic = cursor.getDoubleOrNull("capital_gain_domestic"),
+                capitalGainOverseas = cursor.getDoubleOrNull("capital_gain_overseas"),
+                taxes = cursor.getDoubleOrNull("taxes"),
+                source = cursor.getStringOrNull("source"),
+            )
+        }
+    }
+    return result
+}
+
+private fun readFxRates(db: SQLiteDatabase): List<FxRate> {
+    val result = ArrayList<FxRate>()
+    db.query("fx_rates", null, null, null, null, null, "currency ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            result += FxRate(
+                currency = cursor.getString(cursor.getColumnIndexOrThrow("currency")),
+                rateToCny = cursor.getDouble(cursor.getColumnIndexOrThrow("rate_to_cny")),
+                asOfDate = cursor.getString(cursor.getColumnIndexOrThrow("as_of_date")),
+                source = cursor.getStringOrNull("source"),
+            )
+        }
+    }
+    return result
+}
+
+private fun readQuotes(db: SQLiteDatabase): List<Quote> {
+    val result = ArrayList<Quote>()
+    db.query("quotes", null, null, null, null, null, "asset_key ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            result += Quote(
+                symbol = cursor.getString(cursor.getColumnIndexOrThrow("asset_key")),
+                price = cursor.getDouble(cursor.getColumnIndexOrThrow("price")),
+                currency = cursor.getStringOrNull("currency"),
+                date = cursor.getString(cursor.getColumnIndexOrThrow("date")),
+                source = cursor.getStringOrNull("source") ?: "",
+            )
+        }
+    }
+    return result
+}
+
+private fun readDividends(db: SQLiteDatabase): List<DividendRecord> {
+    val result = ArrayList<DividendRecord>()
+    db.query("dividends", null, null, null, null, null, "asset_key ASC, ex_date ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            result += DividendRecord(
+                assetKey = cursor.getString(cursor.getColumnIndexOrThrow("asset_key")),
+                exDate = cursor.getString(cursor.getColumnIndexOrThrow("ex_date")),
+                amount = cursor.getDouble(cursor.getColumnIndexOrThrow("amount")),
+                currency = cursor.getString(cursor.getColumnIndexOrThrow("currency")),
+                source = cursor.getString(cursor.getColumnIndexOrThrow("source")),
+            )
+        }
+    }
+    return result
+}
+
+private fun readDividendFetchMeta(db: SQLiteDatabase): List<DividendFetchMeta> {
+    val result = ArrayList<DividendFetchMeta>()
+    db.query("dividend_fetch_meta", null, null, null, null, null, "asset_key ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            val rawStatus = cursor.getString(cursor.getColumnIndexOrThrow("status"))
+            val status = DividendFetchStatus.entries.firstOrNull { it.wireValue == rawStatus }
+                ?: DividendFetchStatus.OK
+            result += DividendFetchMeta(
+                assetKey = cursor.getString(cursor.getColumnIndexOrThrow("asset_key")),
+                status = status,
+                source = cursor.getStringOrNull("source"),
+                fetchedAt = cursor.getString(cursor.getColumnIndexOrThrow("fetched_at")),
+            )
+        }
+    }
+    return result
+}
+
+// ---- row writers ----
+
+private fun normalizeAsset(asset: Asset): Asset {
+    val identity = AssetIdentity(
+        key = asset.key,
+        ticker = asset.ticker,
+        marketRaw = asset.market?.name,
+        currency = asset.currency,
+    )
+    return asset.copy(market = identity.market, pool = identity.pool)
+}
+
+private fun upsertAssetRow(db: SQLiteDatabase, asset: Asset): Long {
+    db.insertWithOnConflict("assets", null, assetValues(asset), SQLiteDatabase.CONFLICT_REPLACE)
+    return findIdByColumn(db, "assets", "id", "key", asset.key) ?: 0L
+}
+
+private fun upsertHoldingRow(db: SQLiteDatabase, holding: Holding) {
+    db.insertWithOnConflict("holdings", null, holdingValues(holding), SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun upsertSnapshotRow(db: SQLiteDatabase, snapshot: Snapshot) {
+    val values = ContentValues().apply {
+        put("date", snapshot.date)
+        put("total_value", snapshot.totalValue)
+        put("domestic_value", snapshot.domesticValue)
+        put("overseas_value", snapshot.overseasValue)
+    }
+    db.insertWithOnConflict("snapshots", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun upsertIncomePeriodRow(db: SQLiteDatabase, period: IncomePeriod) {
+    val values = ContentValues().apply {
+        put("period", period.period.wireValue)
+        put("period_end", period.periodEnd)
+        put("dividends", period.dividends)
+        put("realized_pnl", period.realizedPnl)
+        if (period.source == null) putNull("source") else put("source", period.source)
+    }
+    db.insertWithOnConflict("income_periods", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun upsertQuarterlyReportRow(db: SQLiteDatabase, report: QuarterlyReport) {
+    val values = ContentValues().apply {
+        put("period_end", report.periodEnd)
+        putNullableDouble("market_value", report.marketValue)
+        putNullableDouble("total_cost", report.totalCost)
+        putNullableDouble("interest_domestic", report.interestDomestic)
+        putNullableDouble("interest_overseas", report.interestOverseas)
+        putNullableDouble("dividend_domestic", report.dividendDomestic)
+        putNullableDouble("dividend_overseas", report.dividendOverseas)
+        putNullableDouble("capital_gain_domestic", report.capitalGainDomestic)
+        putNullableDouble("capital_gain_overseas", report.capitalGainOverseas)
+        putNullableDouble("taxes", report.taxes)
+        if (report.source == null) putNull("source") else put("source", report.source)
+    }
+    db.insertWithOnConflict("quarterly_reports", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun upsertFxRateRow(db: SQLiteDatabase, rate: FxRate) {
+    val currency = rate.currency.trim().uppercase(Locale.ROOT)
+    val values = ContentValues().apply {
+        put("currency", currency)
+        put("rate_to_cny", rate.rateToCny)
+        put("as_of_date", rate.asOfDate)
+        if (rate.source == null) putNull("source") else put("source", rate.source)
+    }
+    db.insertWithOnConflict("fx_rates", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun upsertQuoteRow(db: SQLiteDatabase, quote: Quote) {
+    db.insertWithOnConflict("quotes", null, quoteValues(quote), SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun upsertDividendRow(db: SQLiteDatabase, dividend: DividendRecord) {
+    val values = ContentValues().apply {
+        put("asset_key", dividend.assetKey)
+        put("ex_date", dividend.exDate)
+        put("amount", dividend.amount)
+        put("currency", dividend.currency)
+        put("source", dividend.source)
+    }
+    db.insertWithOnConflict("dividends", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun upsertDividendMetaRow(db: SQLiteDatabase, meta: DividendFetchMeta) {
+    val values = ContentValues().apply {
+        put("asset_key", meta.assetKey)
+        put("status", meta.status.wireValue)
+        if (meta.source == null) putNull("source") else put("source", meta.source)
+        put("fetched_at", meta.fetchedAt)
+    }
+    db.insertWithOnConflict("dividend_fetch_meta", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun accountValues(account: Account): ContentValues = ContentValues().apply {
+    put("uuid", account.uuid)
+    put("name", account.name)
+    put("type", account.type.name)
+    put("currency", account.currency)
+    put("initial_balance", account.initialBalance)
+    if (account.creditLimit == null) putNull("credit_limit") else put("credit_limit", account.creditLimit)
+    put("color_hex", account.colorHex)
+    put("sort_order", account.sortOrder)
+    put("archived", if (account.archived) 1 else 0)
+    put("updated_at", account.updatedAt)
+    if (account.deletedAt == null) putNull("deleted_at") else put("deleted_at", account.deletedAt)
+    put("card_tail", account.cardTail)
+    put("include_in_assets", if (account.includeInAssets) 1 else 0)
+}
+
+private fun categoryValues(category: Category): ContentValues = ContentValues().apply {
+    put("uuid", category.uuid)
+    put("name", category.name)
+    put("tx_type", category.txType.name)
+    put("icon_key", category.iconKey)
+    put("color_hex", category.colorHex)
+    put("sort_order", category.sortOrder)
+    put("is_preset", if (category.isPreset) 1 else 0)
+    put("updated_at", category.updatedAt)
+    if (category.deletedAt == null) putNull("deleted_at") else put("deleted_at", category.deletedAt)
+    put("card_bg_hex", category.cardBgHex)
+}
+
+private fun transactionValues(tx: LedgerTransaction): ContentValues = ContentValues().apply {
+    put("uuid", tx.uuid)
+    put("tx_type", tx.txType.name)
+    put("account_id", tx.accountId)
+    if (tx.toAccountId == null) putNull("to_account_id") else put("to_account_id", tx.toAccountId)
+    if (tx.categoryId == null) putNull("category_id") else put("category_id", tx.categoryId)
+    put("amount", tx.amount)
+    put("currency", tx.currency)
+    if (tx.toAmount == null) putNull("to_amount") else put("to_amount", tx.toAmount)
+    if (tx.toCurrency == null) putNull("to_currency") else put("to_currency", tx.toCurrency)
+    put("date", tx.date)
+    put("timestamp_millis", tx.timestampMillis)
+    put("note", tx.note)
+    put("tags", encodeTags(tx.tags))
+    if (tx.linkedAssetKey == null) putNull("linked_asset_key") else put("linked_asset_key", tx.linkedAssetKey)
+    put("updated_at", tx.updatedAt)
+    if (tx.deletedAt == null) putNull("deleted_at") else put("deleted_at", tx.deletedAt)
+    if (tx.subcategory == null) putNull("subcategory") else put("subcategory", tx.subcategory)
+}
+
+private fun assetValues(asset: Asset): ContentValues = ContentValues().apply {
+    put("key", asset.key)
+    put("name", asset.name)
+    if (asset.ticker == null) putNull("ticker") else put("ticker", asset.ticker)
+    if (asset.market == null) putNull("market") else put("market", asset.market.name)
+    if (asset.assetClass == null) putNull("asset_class") else put("asset_class", asset.assetClass)
+    put("pool", asset.pool.wireValue)
+    put("currency", asset.currency)
+    if (asset.source == null) putNull("source") else put("source", asset.source)
+    if (asset.feeRate == null) putNull("fee_rate") else put("fee_rate", asset.feeRate)
+    if (asset.sortOrder == null) putNull("sort_order") else put("sort_order", asset.sortOrder)
+}
+
+private fun holdingValues(holding: Holding): ContentValues = ContentValues().apply {
+    put("asset_key", holding.assetKey)
+    put("quantity", holding.quantity)
+    put("cost_basis", holding.costBasis)
+    put("currency", holding.currency)
+    put("as_of_date", holding.asOfDate)
+}
+
+private fun quoteValues(quote: Quote): ContentValues = ContentValues().apply {
+    put("asset_key", quote.symbol)
+    put("price", quote.price)
+    put("date", quote.date)
+    if (quote.currency == null) putNull("currency") else put("currency", quote.currency)
+    put("source", quote.source)
+}
+
+private fun ContentValues.putNullableDouble(column: String, value: Double?) {
+    if (value == null) putNull(column) else put(column, value)
+}
+
+private fun encodeTags(tags: List<String>): String =
+    SimpleJson.stringify(
+        JsonValue.JsonArray(tags.map { JsonValue.JsonString(it) }),
+        pretty = false,
+        sortKeys = false,
+    )
+
+private fun decodeTags(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return try {
+        val parsed = SimpleJson.parse(raw)
+        if (parsed is JsonValue.JsonArray) {
+            parsed.items.mapNotNull { (it as? JsonValue.JsonString)?.value }
+        } else {
+            emptyList()
+        }
+    } catch (_: IllegalArgumentException) {
+        raw.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+    }
+}
+
+private fun parsePool(raw: String?): Pool = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+    "domestic", "境内" -> Pool.DOMESTIC
+    else -> Pool.OVERSEAS
+}
+
+private fun findIdBy(db: SQLiteDatabase, table: String, column: String, value: Any): Long? =
+    findIdByColumn(db, table, "id", column, value)
+
+private fun findIdByColumn(
+    db: SQLiteDatabase,
+    table: String,
+    idColumn: String,
+    column: String,
+    value: Any,
+): Long? {
+    db.query(
+        table, arrayOf(idColumn), "$column = ?", arrayOf(value.toString()),
+        null, null, null, "1",
+    ).use { cursor ->
+        if (cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getLong(0)
+    }
+    return null
+}
+
+private data class LocalRow(val id: Long, val updatedAt: Long)
+
+private fun findLocalByUuid(db: SQLiteDatabase, table: String, uuid: String): LocalRow? {
+    db.query(
+        table, arrayOf("id", "updated_at"), "uuid = ?", arrayOf(uuid),
+        null, null, null, "1",
+    ).use { cursor ->
+        if (cursor.moveToFirst()) return LocalRow(cursor.getLong(0), cursor.getLong(1))
+    }
+    return null
+}
+
+private fun Cursor.getDoubleOrNull(column: String): Double? {
+    val index = getColumnIndexOrThrow(column)
+    return if (isNull(index)) null else getDouble(index)
+}
+
+private fun Cursor.getLongOrNull(column: String): Long? {
+    val index = getColumnIndexOrThrow(column)
+    return if (isNull(index)) null else getLong(index)
+}
+
+private fun Cursor.getStringOrNull(column: String): String? {
+    val index = getColumnIndexOrThrow(column)
+    return if (isNull(index)) null else getString(index)
+}
+
+private fun <T, K> dedupeBy(items: List<T>, key: (T) -> K): List<T> {
+    val map = LinkedHashMap<K, T>()
+    for (item in items) map[key(item)] = item
+    return map.values.toList()
+}

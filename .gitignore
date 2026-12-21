@@ -13,3 +13,20 @@ __pycache__/
 *.pyc
 dist/
 
+
+# trading-desk 中间产物（parquet 缓存可重建，不入库）
+trading-desk/cache/
+trading-desk/trading_desk_data
+
+# trading-desk 自测/temp 产物（含构建机绝对路径，不入库；可脚本重建）
+trading-desk/backtest/fixtures/
+trading-desk/backtest/selftest_artifacts/
+trading-desk/signals/fixtures/
+trading-desk/reports/plans/*.md
+.dsh-reports/
+
+# Android build artifacts & local SDK config (never commit local paths)
+Android/.gradle/
+Android/build/
+Android/*/build/
+Android/local.properties

@@ -21,7 +21,9 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT"
 
 EXCLUDES=(--exclude-dir=.git --exclude-dir=.build --exclude-dir=dist --exclude-dir=tmp
-          --exclude-dir=.venv --exclude-dir=__pycache__ --exclude-dir=.swiftpm-cache)
+          --exclude-dir=.venv --exclude-dir=__pycache__ --exclude-dir=.swiftpm-cache
+          --exclude-dir=.gradle --exclude-dir=build --exclude-dir=.dsh-reports
+          --exclude=local.properties)
 
 # 分级：① 候选池文件（装的是候选资产全集，本来就在仓库里公开，不是持仓清单）
 #       ② AGENTS.md §1 已登记的"通用公开行情代码"命中（需人工确认，不算失败）

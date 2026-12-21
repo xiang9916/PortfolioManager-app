@@ -61,15 +61,13 @@ pm-cli financials [db]                                # 财务分析
 pm-cli backup|list|restore|export|import-json|export-csv|daily-backup  # 数据安全
 ```
 
-## License（GPL-3.0）
+## License（MITNC-1.0）
 
-Copyright (C) 2025 xiang9916
+Copyright (c) 2025-2026 xiang9916
 
-本程序为自由软件：你可以按照 Free Software Foundation 发布的
-**GNU General Public License 第 3 版**的条款将其再分发和/或修改。
-本程序不附带任何担保，适用条款见许可证第 15、16 条。
+本程序采用 **MIT + No Claude License（MITNC-1.0）**，SPDX 标识 `LicenseRef-MITNC-1.0`。除许可证第 2 节所列排除方外，任何人可按 MIT 式条款使用、复制、修改和分发；本程序不附带任何担保。
 
-许可证全文见仓库根目录 [LICENSE](LICENSE)（官方版本：<https://www.gnu.org/licenses/gpl-3.0.txt>）。
+许可证全文见仓库根目录 [LICENSE](LICENSE)（上游：<https://github.com/the-shop/mitnc>）。此前已按 GPL-3.0 分发的版本，其接收者仍可依 GPL-3.0 使用。
 
 打包产物中随附的第三方组件（例如 `Optimizer/.venv` 内的 Python 库）
 归其原作者所有，仍适用各自的原始开源许可证。
