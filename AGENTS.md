@@ -1,13 +1,13 @@
 # AGENTS.md — PortfolioManager 开发须知
 
 > 给在此仓库工作的 AI / 开发者。**2026-10-02 汇总**（上一版 2026-09-08）。
-> ⚠️ **本文件在仓库内、会随仓库一起公开** —— 所以这里只写可公开的事实：不含真实持仓（代码/数量/成本/金额）、
+> ⚠️ **本文件在仓库内、会随仓库一起公开**，所以这里只写可公开的事实：不含真实持仓（代码/数量/成本/金额）、
 > 不含组合规模与市场构成、不含个人表格名与构建机绝对路径。内部细节请留在仓库外，不要写进本文件。动代码/发布前先读一遍。
 
 ## 0. 现状速览
-- 原生 macOS (SwiftUI) 个人投资组合 App，替代「手工表格维护 + 终端跑 Python 优化器」。
-- 当前版本 **v0.7-alpha.2**（版本号只存在于 `scripts/Info.plist`）；Schema **v10**；GPL-3.0；作者 xiang9916。
-- 线上仓库：`xiang9916/PortfolioManager-app`，27 个 pre-release + 28 个 tag 齐全。
+- 原生 macOS (SwiftUI) + Android (Jetpack Compose) 个人投资组合与离线账本 App。
+- 当前版本 **v0.8-alpha.1**（macOS 版本号在 `scripts/Info.plist`，Android 版本号在 `Android/app/build.gradle.kts`，两者同步推进）；Schema **v10**（Android 本地 SQLite 账本 v3）；LicenseRef-MITNC-1.0；作者 xiang9916。
+- 线上双远端同步：GitHub `origin` = `xiang9916/PortfolioManager-app`、Gitee `gitee` = `xiang9916/PortfolioManager-app`，代码、tag 与 Release 附件（macOS DMG + Android APK）双向保持一致。
 - git 仓库根 = 本文件所在目录；父目录本身不是 git 仓库（勿在父目录里跑 git 命令）。
 
 ## 1. 🔴 隐私红线（最高优先级）
@@ -33,11 +33,11 @@ rm -f /tmp/pm-tokens.txt
   个人表格名、自家命名这类正则覆盖不到的，人工再过一遍。
   （预期例外：**本文件自身**的 `/Users/<用户名>` 占位符与 `123,456.78` 示例是规则内容，不是泄露。）
 - 第一条：候选资产池文件会有命中，属**预期**：`Sources/PortfolioCore/DataSources/AssetCatalog.swift`、
-  `Optimizer/scripts/params.py`、`Optimizer/scripts/market_data.py`、`Optimizer/data/calibrated_params.json`
-  —— 这四个文件装的是**候选**资产全集（不是持仓清单），命中项经人工确认「只是候选池内容」后放行。
+  `Optimizer/scripts/params.py`、`Optimizer/scripts/market_data.py`、`Optimizer/data/calibrated_params.json`。
+  这四个文件装的是**候选**资产全集（不是持仓清单），命中项经人工确认「只是候选池内容」后放行。
   **除此之外的任何文件出现命中，一律按隐私泄露处理。**
 - 第二类预期命中：**通用公开行情代码**（`BTC-USD`、`0700.HK`、`AAPL`、`000001` 这类谁都写得出的例子）出现在
-  测试 fixture、UI 输入提示、文档注释里。判定标准只有一条 —— **读者能否据此推断真实持仓**：不能就放行；
+  测试 fixture、UI 输入提示、文档注释里。判定标准只有一条：**读者能否据此推断真实持仓**。不能就放行；
   一旦它与数量/成本/金额/组合构成出现在同一处上下文里，仍按泄露处理。
   （实测 2026-10-09：这条检查会稳定命中 `Tests/PortfolioCoreTests/AssetMarketTests.swift`、
   `Sources/PortfolioManager/Views/AssetEditorViews.swift`、`Sources/PortfolioCore/DataSources/YahooFinanceSource.swift`，
@@ -45,7 +45,7 @@ rm -f /tmp/pm-tokens.txt
 - 该命令只取长度 ≥5 的 key，3–4 字符的短代码查不出来；这类短代码多为通用代号，
   仍需人工确认仓库里没有把它们与持仓/数量/金额写在一起。
 - release notes 也要单独扫（它在 GitHub 上，不在仓库里）：`gh release view <tag> --json body --jq .body` 后同样 grep。
-- **示例数值也必须虚构。** 最容易漏的一处是「拿真实数字当例子说明格式化 bug」—— 真实历史里就这么漏过一次
+- **示例数值也必须虚构。** 最容易漏的一处是「拿真实数字当例子说明格式化 bug」：真实历史里就这么漏过一次
   （release notes 里写了两个真实金额作为 `%g` 舍入的对照）。扫 notes 时那条类别 grep 一旦命中千分位写法，就得改。
 - 测试一律用**虚构 fixture**；季度指标的期望值不要手抄，用 `QuarterlyMetrics.compute` 跑出来再固化。
   （2026-10-14 实测：单测 fixture 里写了一个真实基金代码当"数据来源"字段，被自查脚本的
@@ -68,26 +68,26 @@ rm -f /tmp/pm-tokens.txt
 - 一句话：这类事故的代价是整个仓库重做，所以发布前那两条 grep 必须跑。
 
 ## 2. 仓库状态与历史（会影响你看到的 SHA）
-- remote `origin https://github.com/xiang9916/PortfolioManager-app.git`，分支 `main`。
+- 双远端：`origin https://github.com/xiang9916/PortfolioManager-app.git`（GitHub）与 `gitee https://gitee.com/xiang9916/PortfolioManager-app.git`（Gitee），主分支 `main`。
 - **重建于 2026-09-30**：所有提交 SHA 都变了，更早文档/对话里的 SHA 不再对应，`git fetch origin <旧SHA>` 会失败（这是想要的效果）。
-- 线上 14 个 release（v0.1-beta2 … v0.4-beta3）已逐一还原：标题、pre-release 标记、脱敏 notes、DMG —— 按 GitHub asset `digest` 逐个核对与本地归档**字节一致**。
+- 线上 14 个 release（v0.1-beta2 … v0.4-beta3）已逐一还原：标题、pre-release 标记、脱敏 notes、DMG，按 GitHub asset `digest` 逐个核对与本地归档**字节一致**。
 - 本地分支 `backup/beta3-beta4-work`（0.3-beta3/4 时期的备份线，比 main 多 4 个提交）**从未推送过**；要继续用就 `git push -u origin backup/beta3-beta4-work`。
-- 无 CI workflow：DMG 本地构建 + 手动 `gh release create` 上传。
+- 无 CI workflow：macOS DMG 与 Android APK 本地构建后手动发布至 GitHub 与 Gitee Release。
 
 ## 3. 恢复套件（在仓库内 `tmp/`，已被 .gitignore 忽略）
-- `tmp/pm-repo-20260930.bundle` —— 全 refs 备份（main + 14 tags），实测 `git clone <bundle>` 可还原。
-- `tmp/release-archive/` —— 脱敏 notes（重建的 13 份 + 之后各版）、13 份 release 元数据、`SHA256SUMS`、`tags.txt`、`repo-settings.json`，
+- `tmp/pm-repo-20260930.bundle`：全 refs 备份（main + 14 tags），实测 `git clone <bundle>` 可还原。
+- `tmp/release-archive/`：脱敏 notes（重建的 13 份 + 之后各版）、13 份 release 元数据、`SHA256SUMS`、`tags.txt`、`repo-settings.json`，
   以及两个脚本：`redownload_dmgs.sh`（拉回 13 个 DMG 并校验）、`rebuild_repo.sh`（重建仓库 + 13 个 release，已跑通）。
 - ⚠️ **不要依赖 `/tmp`**：同类归档放在 `/tmp` 曾被系统清理过一次。
 
 ## 4. 构建与预览（★ 有坑）
 ```bash
-swift build --disable-sandbox          # DSH 沙箱下必须带 --disable-sandbox
+swift build --disable-sandbox          # 执行器沙箱下必须带 --disable-sandbox
 swift test  --disable-sandbox          # 214 个用例；2 个联网用例按设计跳过（PM_LIVE_TESTS=1 才真跑）
 bash scripts/build_dev.sh [--run]      # ★ 预览/截图一律走这个，别直接 swift build
 ```
 - **为什么不能直接 `swift build`**：SwiftPM 会把 deployment target 当成 SDK 版本写进 `LC_BUILD_VERSION`（实测 `minos 14.0 / sdk 14.0`），
-  macOS 据此判定「用旧 SDK 构建」并启用**兼容外观**（TabView 标签栏落到标题下方、窗口标题常显）——
+  macOS 据此判定「用旧 SDK 构建」并启用**兼容外观**（TabView 标签栏落到标题下方、窗口标题常显），
   和用户实际装到的样子不是一回事，截图核对会失效。`build_dev.sh` 显式传
   `-Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker <真实SDK>`，并把实际 minos/sdk 打印出来供核对。
 - 真实 SDK 版本 = `xcrun --sdk macosx --show-sdk-version`（本机 Xcode 27.0 → `27.0`）。
@@ -95,11 +95,12 @@ bash scripts/build_dev.sh [--run]      # ★ 预览/截图一律走这个，别�
 
 ## 5. 打包发布
 ```bash
-bash scripts/build_app.sh --with-venv --dmg     # 必须 --with-venv，否则优化器没有 Python
+bash scripts/build_app.sh --with-venv --dmg        # macOS DMG（必须 --with-venv）
+bash Android/scripts/build_apk.sh                  # Android 单测 + 编包（产物见 Android/app/build/outputs/apk/debug/app-debug.apk）
 ```
-- **发布产物 = 仅 DMG**（自 **0.6-beta.4** 起不再提供 ZIP）：`dist/PortfolioManager-<版本>.dmg`
-  （内含 app + `/Applications` 快捷方式，拖拽安装）。`--dmg` 只产出 DMG；`--zip` 仅保留给本地调试，
-  **不再随发布上传**（release 只挂 DMG 一个 asset）。
+- **发布产物 = macOS DMG + Android APK**（不再提供 ZIP）：
+  - macOS：`dist/PortfolioManager-<版本>.dmg`（内含 app + `/Applications` 快捷方式，拖拽安装；`--zip` 仅保留本地调试，不上传）。
+  - Android：`dist/PortfolioManager-Android-<版本>.apk`（从 `app-debug.apk` 复制并按 `aapt2 dump badging` 校验内嵌 `versionName`/`versionCode` 与发布 tag 一致）。
 - **DMG 里不再放「一键安装.command」**（自 0.4-beta3 起）：它自身同样带隔离标记、双击第一次照样被 Gatekeeper
   拦住，收益为零却要多维护一个脚本。仓库里的 `scripts/install_dmg.sh` 保留，供有仓库的人从终端安装。
 - **内置隐私加固（勿删）**：① venv 拷完后清 `__pycache__` 并把 `/Users/<user>/` 重写成 `/build`；
@@ -109,13 +110,14 @@ bash scripts/build_app.sh --with-venv --dmg     # 必须 --with-venv，否则优
   **④ 打包末尾的 bundle 隐私硬门（codesign 之前）**：包内出现任何 `__pycache__`/`*.pyc`、或出现**本机 HOME 前缀**，一律让打包 fail；
   第三方 wheel 的 `.so` 里带**上游 builder** 的 `/Users/<name>/`（实测 2 个 cargo registry 路径，不含本人任何信息）只统计打印、不阻断。
   副作用：DMG 体积 85MB → 48MB（少了 .pyc），首次跑优化器会重新编译缓存。
-- 版本 bump：只改 `scripts/Info.plist`（`CFBundleShortVersionString` + `CFBundleVersion` 同步）→
-  commit `chore: bump version to X.Y` → annotated tag `vX.Y`（message `PortfolioManager X.Y`）
-  → `gh release create --prerelease`，notes 中文 + **DMG 的 SHA256 行** + 只挂 DMG 一个 asset（不再传 zip）。
-- 上传后必须核对：`gh api repos/xiang9916/PortfolioManager-app/releases/tags/<tag> --jq '.assets[] | .name, .digest'`
-  与本地 `shasum -a 256` 一致，且 notes 里的 SHA 行同步更新。
+- **版本 bump 与双平台发布（GitHub + Gitee）**：
+  1. 同步修改 `scripts/Info.plist`（`CFBundleShortVersionString` + `CFBundleVersion`）与 `Android/app/build.gradle.kts`（`versionName` + 递增 `versionCode`）；
+  2. commit `chore: bump version to X.Y` → annotated tag `vX.Y`（message `PortfolioManager X.Y`）；
+  3. 推送双远端：`git push origin main vX.Y && git push gitee main vX.Y`（Gitee 推送走 macOS Keychain，**绝不把 token 写进 remote URL 或仓库文件**）；
+  4. GitHub Release：`gh release create vX.Y --prerelease` 上传 DMG 与 APK 两个资产，notes 中文并附两者 SHA256；核对 `gh api repos/xiang9916/PortfolioManager-app/releases/tags/<tag> --jq '.assets[] | .name, .digest'` 与本地 `shasum -a 256` 一致；
+  5. Gitee Release：用 OpenAPI v5（`https://gitee.com/api/v5/repos/xiang9916/PortfolioManager-app`）读取 `~/.config/gitee/token`（`chmod 600`，严禁打印/入库）创建同 tag Release 并通过 `POST .../releases/<id>/attach_files` 上传 DMG 与 APK；匿名调用 `git ls-remote gitee refs/heads/main refs/tags/<tag>` 与 `GET https://gitee.com/api/v5/repos/xiang9916/PortfolioManager-app/releases/tags/<tag>` 核对资产齐全。
   ⚠️ 别加 `--deep --strict`：venv 里 `bin/python3` 是指向本机 conda 解释器的**绝对符号链接**，
-  strict 模式必然报 `invalid destination for symbolic link in bundle` 并退 1 —— 这是既有现象（0.4-beta3 的产物同样如此），
+  strict 模式必然报 `invalid destination for symbolic link in bundle` 并退 1（这是既有现象，0.4-beta3 的产物同样如此），
   不是这次打包坏了；同理 DMG 挂载后做 strict 校验也会报 `file modified`（HFS+ 转换改写符号链接元数据）。
   想根治只能把 venv 建成 `--copies` 的自包含形态（会显著变大），目前不做。
 - `hdiutil create` 在沙箱下会失败 → `build_app.sh` 内置 `makehybrid` + `convert` 回退；镜像固定 HFS+（APFS 会大约 50%）。
@@ -160,7 +162,9 @@ pm-cli (headless CLI) 复用 PortfolioCore
 - 股息税率锚定同一个市场结论（`DividendTax.rate(market:)`），JP/SG 未配置 → nil。
 
 ## 7. 测试
-- `swift test --disable-sandbox` → **214 个用例全绿**（其中 2 个联网用例按设计跳过，需 `PM_LIVE_TESTS=1`）。
+- macOS Swift：`swift test --disable-sandbox` → **214 个用例全绿**（其中 2 个联网用例按设计跳过，需 `PM_LIVE_TESTS=1`）。
+- Android Kotlin：`bash Android/scripts/build_apk.sh testDebugUnitTest` → **72 个用例全绿**（10 个测试套件）。
+- Python 优化器：`Optimizer/tests/` 全量回归测试。
 - fixture 一律虚构；季度指标期望值由 compute 生成后固化。**改版前先跑全量测试。**
 
 ## 8. 已知限制（v0.4-beta2 已对外声明）
@@ -169,8 +173,8 @@ pm-cli (headless CLI) 复用 PortfolioCore
 - 当年新上市的标的显示 `¥0.00` 而非 `—`。
 - 日本/新加坡股息税率未配置（按 0% 计，详情标注「未配置」）。
 - 缺汇率的币种按 1:1 估算市值与成本。
-- **有意保留**：`AssetCatalog.swift` / `Optimizer/scripts/params.py` / `calibrated_params.json` 里是候选资产全集
-  —— 它是**候选池、不是持仓清单**（持仓只存在于本地数据库，不入库、不进 DMG）；删了会让「刷新行情」失效。
+- **有意保留**：`AssetCatalog.swift` / `Optimizer/scripts/params.py` / `calibrated_params.json` 里是候选资产全集。
+  它是**候选池、不是持仓清单**（持仓只存在于本地数据库，不入库、不进 DMG）；删了会让「刷新行情」失效。
   若将来要中性化，得先把 symbol 落库（改数据模型 + 迁移）。
 
 ## 9. 环境与验证手段（本机实测）
@@ -197,7 +201,7 @@ pm-cli (headless CLI) 复用 PortfolioCore
 
 ## 12. 优化器（能力2）注意
 - Python 解释器解析链：`PORTFOLIO_OPTIMIZER_PYTHON` → App bundle `Resources/Optimizer/.venv` → 仓库 `Optimizer/.venv` → PATH。
-- 外部数据目录：`DSH_FINANCE_DIR`（默认 `~/Finance/tmp`）。
+- 外部数据目录：执行器注入的财务目录变量（默认 `~/Finance/tmp`）。
   **不要写死 `/Users/<某人>/…` 路径**（构建机绝对路径是隐私泄露源，见 §1）。
 - venv 解释器 `/opt/anaconda3/bin/python3`（实测 3.14.6；`/opt/miniconda3` 在本机已不存在，别照旧路径找）。
   bundle 里 `Resources/Optimizer/.venv/bin/python3` 是指向它的**绝对符号链接**（strict 校验的坑见 §5）。
@@ -529,3 +533,12 @@ pm-cli (headless CLI) 复用 PortfolioCore
 - **版本同步纪律（2026-10-16 定稿）**：每次 bump 版本，必须同步更新本文件 §0 的「当前版本」与「pre-release / tag 计数」，以及 `tmp/agent-team/HANDOVER.md` 的基线锚点；**改动测试用例数时同步 §4/§7 的用例数与 HANDOVER §6 的测试清单** —— 现状速览过期会直接误导后续所有成员。
 - `.gitignore` 已忽略：`.build/` `Optimizer/.venv/` `tmp/` `dist/` `__pycache__/` `*.pyc` `.DS_Store`。
   不要把 venv、构建产物、含个人数据的文件加进来；个人数据目录与表格文件就在工作区里，但**不是本仓库内容**，勿提交。
+
+## 15. 自动清理缓存与构建产物（瘦身规范）
+
+- **完成任务后自动清理**：完成 Swift 编译、测试或 DMG 打包验证后，主动清理可再生的构建缓存、临时备份与旧版安装包；任务收尾前自查一遍，别让工作区越堆越大。
+- **清理范围**：
+  - `.build/`：Swift/Xcode 编译缓存（已被 `.gitignore` 忽略，见 §14）；
+  - `tmp/backups/` 等临时备份目录：仅保留 `tmp/pm-repo-20260930.bundle` 这类有明确记录的恢复文件（见 §3、§11）；
+  - `dist/` 中已验证／已分发的 `PortfolioManager.app` 与旧版 `PortfolioManager-*.dmg` 安装包：保留 `release_notes_*.md` 与 `AppIcon*` 等图标资源。
+- **严禁提交**：上述缓存、备份与构建产物一律不进 Git；清理后确认 `git status` 只留本次改动（隐私红线见 §1）。
