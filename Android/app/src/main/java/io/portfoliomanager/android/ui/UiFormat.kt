@@ -14,6 +14,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
@@ -24,12 +25,26 @@ import kotlin.math.round
 /** 展示层格式化工具：纯 Kotlin，无 Android 依赖，便于复用与单测。 */
 
 private val moneySymbols = DecimalFormatSymbols(Locale.US)
+private val decimalFormats = ThreadLocal.withInitial { HashMap<String, DecimalFormat>() }
+private val currencyPrefixByCode: Map<String, String> =
+    DefaultCatalog.currencies.associate { it.code to it.symbol }
+private val timeOfDayFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+
+/** DecimalFormat 非线程安全：按线程缓存 pattern -> formatter，滚动/日历渲染不再新建对象。 */
+private fun formatWithPattern(value: Double, pattern: String): String {
+    val formats = requireNotNull(decimalFormats.get())
+    val format = formats.getOrPut(pattern) {
+        DecimalFormat(pattern, moneySymbols).apply {
+            roundingMode = RoundingMode.HALF_UP
+        }
+    }
+    return format.format(value)
+}
 
 private fun grouped(value: Double, decimals: Int): String {
     val pattern = if (decimals <= 0) "#,##0" else "#,##0." + "0".repeat(decimals)
-    val format = DecimalFormat(pattern, moneySymbols)
-    format.roundingMode = RoundingMode.HALF_UP
-    return format.format(value)
+    return formatWithPattern(value, pattern)
 }
 
 private fun hasVisibleDigits(text: String): Boolean = text.any { it in '1'..'9' }
@@ -37,8 +52,7 @@ private fun hasVisibleDigits(text: String): Boolean = text.any { it in '1'..'9' 
 /** 币种符号；未知币种回退为币种代码加空格。 */
 fun currencyPrefix(currency: String): String {
     val code = currency.trim().uppercase(Locale.ROOT)
-    val known = DefaultCatalog.currencies.firstOrNull { it.code == code }
-    return if (known != null) known.symbol else "$code "
+    return currencyPrefixByCode[code] ?: "$code "
 }
 
 /** 金额展示：默认两位小数、千分位分组；showCode 为 true 时显示币种代码。 */
@@ -226,9 +240,7 @@ fun timestampForDate(date: String, nowMillis: Long = System.currentTimeMillis())
 /** 图标/卡片金额：去掉多余尾零（¥24、¥120.5），最多两位小数，带千分位分组。 */
 fun formatTrimMoney(amount: Double, currency: String, signed: Boolean = false): String {
     if (!amount.isFinite()) return "--"
-    val format = DecimalFormat("#,##0.##", moneySymbols)
-    format.roundingMode = RoundingMode.HALF_UP
-    val body = format.format(abs(amount))
+    val body = formatWithPattern(abs(amount), "#,##0.##")
     val visible = hasVisibleDigits(body)
     val sign = when {
         amount < 0.0 && visible -> "-"
@@ -244,9 +256,7 @@ fun formatTrimSignedMoney(amount: Double, currency: String): String =
 /** 紧凑无分组金额：分类卡片等窄列使用，整数不显示 .00。 */
 fun formatPlainTrimMoney(amount: Double, currency: String): String {
     if (!amount.isFinite()) return "--"
-    val format = DecimalFormat("0.##", moneySymbols)
-    format.roundingMode = RoundingMode.HALF_UP
-    val body = format.format(abs(amount))
+    val body = formatWithPattern(abs(amount), "0.##")
     val visible = hasVisibleDigits(body)
     val sign = if (amount < 0.0 && visible) "-" else ""
     return "$sign${currencyPrefix(currency)}$body"
@@ -257,7 +267,7 @@ fun formatTimeOfDay(millis: Long): String {
     if (millis <= 0L) return ""
     return runCatching {
         java.time.Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalTime()
-            .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm", Locale.US))
+            .format(timeOfDayFormatter)
     }.getOrDefault("")
 }
 

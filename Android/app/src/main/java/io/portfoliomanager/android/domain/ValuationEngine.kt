@@ -1,10 +1,12 @@
 package io.portfoliomanager.android.domain
 
+import androidx.compose.runtime.Immutable
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
 
 /** 一次折算的结果：金额（目标币种）与缺汇率告警币种集合。 */
+@Immutable
 data class Conversion(
     val amount: Double,
     val missingFxCurrencies: Set<String> = emptySet(),
@@ -13,6 +15,7 @@ data class Conversion(
 }
 
 /** 单个账户的余额结果（原币 + 折人民币）。 */
+@Immutable
 data class AccountBalance(
     val account: Account,
     val balance: Double,
@@ -24,6 +27,7 @@ data class AccountBalance(
 )
 
 /** 全部账户的余额结果。 */
+@Immutable
 data class AccountBalances(
     val accounts: List<AccountBalance>,
     val missingFxCurrencies: Set<String>,
@@ -33,6 +37,7 @@ data class AccountBalances(
 }
 
 /** 单个持仓的估值结果。 */
+@Immutable
 data class PositionValuation(
     val assetKey: String,
     val name: String,
@@ -50,6 +55,7 @@ data class PositionValuation(
 )
 
 /** 按市场聚合的证券市值/成本/未实现资本利得（CNY）。 */
+@Immutable
 data class MarketAggregate(
     val market: AssetMarket,
     val marketValueCny: Double,
@@ -58,6 +64,7 @@ data class MarketAggregate(
 )
 
 /** 按资金池聚合的证券市值/成本/未实现资本利得（CNY）。 */
+@Immutable
 data class PoolAggregate(
     val pool: Pool,
     val marketValueCny: Double,
@@ -66,6 +73,7 @@ data class PoolAggregate(
 )
 
 /** 证券持仓估值汇总；byMarket 始终包含五个市场，byPool 始终包含两个池。 */
+@Immutable
 data class SecuritiesValuation(
     val positions: List<PositionValuation>,
     val totalMarketValueCny: Double,
@@ -79,6 +87,7 @@ data class SecuritiesValuation(
 )
 
 /** 总净资产汇总；各资产桶与总资产/净资产均为 CNY，netWorthDisplay 为展示币种。 */
+@Immutable
 data class NetWorthSummary(
     val displayCurrency: String,
     val cashCny: Double,
@@ -96,6 +105,7 @@ data class NetWorthSummary(
 )
 
 /** 单日收支汇总，date 为 YYYY-MM-DD。 */
+@Immutable
 data class DaySummary(
     val date: String,
     val incomeCny: Double,
@@ -105,6 +115,7 @@ data class DaySummary(
 )
 
 /** 分类汇总；share 是该分类在同类（收入或支出）总额中的占比（0..1）。 */
+@Immutable
 data class CategoryBreakdown(
     val categoryId: Long?,
     val name: String,
@@ -115,6 +126,7 @@ data class CategoryBreakdown(
 )
 
 /** 单月收支统计；daily 覆盖当月每一天（含零值日），可直接供日历与图表消费。 */
+@Immutable
 data class MonthlySummary(
     val year: Int,
     val month: Int,
@@ -131,6 +143,7 @@ data class MonthlySummary(
 )
 
 /** 主页分类卡片网格中单个分类在选定周期内的汇总。 */
+@Immutable
 data class CategoryPeriodTotal(
     val category: Category,
     val amountCny: Double,
@@ -141,9 +154,26 @@ data class CategoryPeriodTotal(
 
 /** 纯 Kotlin 估值引擎：所有方法不依赖 android.*，可直接 JVM 单测。 */
 object ValuationEngine {
+    /** 把展示层/账户层的汇率 map 统一归一化一次，供快速路径复用。 */
+    fun normalizeFxRates(fxRates: Map<String, Double>): Map<String, Double> {
+        val normalized = HashMap<String, Double>(fxRates.size)
+        for ((code, rate) in fxRates) {
+            val key = normalizeCurrency(code)
+            if (key.isNotEmpty()) normalized[key] = rate
+        }
+        return normalized
+    }
+
     /** 金额折人民币；缺汇率按 1.0 并标记币种。 */
     fun toCny(amount: Double, currency: String, fxRates: Map<String, Double>): Conversion =
-        FxResolver(fxRates).toCny(amount, currency)
+        toCnyNormalized(amount, currency, normalizeFxRates(fxRates))
+
+    /** 直接复用已归一化汇率 map 的金额折算，避免热路径重复拷贝整张 map。 */
+    fun toCnyNormalized(
+        amount: Double,
+        currency: String,
+        normalizedFxRates: Map<String, Double>,
+    ): Conversion = FxResolver(normalizedFxRates, alreadyNormalized = true).toCny(amount, currency)
 
     /** 任意币种间折算（经 CNY 交叉）；缺少的汇率按 1.0 并标记币种。 */
     fun convert(
@@ -151,7 +181,15 @@ object ValuationEngine {
         fromCurrency: String,
         toCurrency: String,
         fxRates: Map<String, Double>,
-    ): Conversion = FxResolver(fxRates).convert(amount, fromCurrency, toCurrency)
+    ): Conversion = convertNormalized(amount, fromCurrency, toCurrency, normalizeFxRates(fxRates))
+
+    /** 已归一化汇率 map 的币种间快速折算。 */
+    fun convertNormalized(
+        amount: Double,
+        fromCurrency: String,
+        toCurrency: String,
+        normalizedFxRates: Map<String, Double>,
+    ): Conversion = FxResolver(normalizedFxRates, alreadyNormalized = true).convert(amount, fromCurrency, toCurrency)
 
     /** 把 FxRate 列表转成规范化后的 currency -> rateToCny 映射。 */
     fun fxRateMap(rates: List<FxRate>): Map<String, Double> =
@@ -166,8 +204,15 @@ object ValuationEngine {
         accounts: List<Account>,
         transactions: List<LedgerTransaction>,
         fxRates: Map<String, Double>,
+    ): AccountBalances = accountBalancesNormalized(accounts, transactions, normalizeFxRates(fxRates))
+
+    /** 账户余额计算快速路径：调用方保证 fxRates 已经 [normalizeFxRates]。 */
+    fun accountBalancesNormalized(
+        accounts: List<Account>,
+        transactions: List<LedgerTransaction>,
+        normalizedFxRates: Map<String, Double>,
     ): AccountBalances {
-        val fx = FxResolver(fxRates)
+        val fx = FxResolver(normalizedFxRates, alreadyNormalized = true)
         val activeAccounts = accounts.filter { it.deletedAt == null }
         val balances = HashMap<Long, Double>()
         val accountsById = HashMap<Long, Account>()
@@ -263,8 +308,16 @@ object ValuationEngine {
         assets: List<Asset>,
         quotes: Map<String, Quote>,
         fxRates: Map<String, Double>,
+    ): SecuritiesValuation = valueSecuritiesNormalized(holdings, assets, quotes, normalizeFxRates(fxRates))
+
+    /** 证券估值快速路径：调用方保证 fxRates 已经 [normalizeFxRates]。 */
+    fun valueSecuritiesNormalized(
+        holdings: List<Holding>,
+        assets: List<Asset>,
+        quotes: Map<String, Quote>,
+        normalizedFxRates: Map<String, Double>,
     ): SecuritiesValuation {
-        val fx = FxResolver(fxRates)
+        val fx = FxResolver(normalizedFxRates, alreadyNormalized = true)
         val assetsByKey = assets.associateBy { it.key }
         val missingQuotes = LinkedHashSet<String>()
         val missingAssets = LinkedHashSet<String>()
@@ -356,10 +409,29 @@ object ValuationEngine {
         quotes: Map<String, Quote>,
         fxRates: Map<String, Double>,
         displayCurrency: String = "CNY",
+    ): NetWorthSummary = netWorthNormalized(
+        accounts = accounts,
+        transactions = transactions,
+        holdings = holdings,
+        assets = assets,
+        quotes = quotes,
+        normalizedFxRates = normalizeFxRates(fxRates),
+        displayCurrency = displayCurrency,
+    )
+
+    /** 净资产快速路径：账户/证券/展示币种折算共享同一张已归一化汇率 map。 */
+    fun netWorthNormalized(
+        accounts: List<Account>,
+        transactions: List<LedgerTransaction>,
+        holdings: List<Holding>,
+        assets: List<Asset>,
+        quotes: Map<String, Quote>,
+        normalizedFxRates: Map<String, Double>,
+        displayCurrency: String = "CNY",
     ): NetWorthSummary {
-        val fx = FxResolver(fxRates)
-        val balanceResult = accountBalances(accounts, transactions, fxRates)
-        val securitiesResult = valueSecurities(holdings, assets, quotes, fxRates)
+        val fx = FxResolver(normalizedFxRates, alreadyNormalized = true)
+        val balanceResult = accountBalancesNormalized(accounts, transactions, normalizedFxRates)
+        val securitiesResult = valueSecuritiesNormalized(holdings, assets, quotes, normalizedFxRates)
         var cash = 0.0
         var savings = 0.0
         var eWallet = 0.0
@@ -410,11 +482,22 @@ object ValuationEngine {
         year: Int,
         month: Int,
         fxRates: Map<String, Double>,
+    ): MonthlySummary = monthlySummaryNormalized(
+        transactions, categories, year, month, normalizeFxRates(fxRates),
+    )
+
+    /** 月度统计快速路径：调用方保证 fxRates 已经 [normalizeFxRates]。 */
+    fun monthlySummaryNormalized(
+        transactions: List<LedgerTransaction>,
+        categories: List<Category>,
+        year: Int,
+        month: Int,
+        normalizedFxRates: Map<String, Double>,
     ): MonthlySummary {
         val yearMonth = YearMonth.of(year, month)
         val monthKey = yearMonth.toString()
         val prefix = "$monthKey-"
-        val fx = FxResolver(fxRates)
+        val fx = FxResolver(normalizedFxRates, alreadyNormalized = true)
         val categoryNames = categories.associate { it.id to it.name }
         val missing = LinkedHashSet<String>()
         val expenseTotals = LinkedHashMap<Long?, CategoryAccumulator>()
@@ -514,6 +597,17 @@ object ValuationEngine {
         categories: List<Category>,
         transactions: List<LedgerTransaction>,
         fxRates: Map<String, Double>,
+    ): List<CategoryPeriodTotal> = computeCategoryTotalsForPeriodNormalized(
+        period, anchorDate, categories, transactions, normalizeFxRates(fxRates),
+    )
+
+    /** 主页分类汇总快速路径：调用方保证 fxRates 已经 [normalizeFxRates]。 */
+    fun computeCategoryTotalsForPeriodNormalized(
+        period: HomePeriod,
+        anchorDate: String,
+        categories: List<Category>,
+        transactions: List<LedgerTransaction>,
+        normalizedFxRates: Map<String, Double>,
     ): List<CategoryPeriodTotal> {
         val anchor = runCatching { LocalDate.parse(anchorDate.trim()) }.getOrNull()
         val dayKey = anchor?.toString() ?: anchorDate.trim()
@@ -524,7 +618,7 @@ object ValuationEngine {
             HomePeriod.MONTH -> { date -> date.startsWith("$monthKey-") }
             HomePeriod.YEAR -> { date -> date.startsWith("$yearKey-") }
         }
-        val fx = FxResolver(fxRates)
+        val fx = FxResolver(normalizedFxRates, alreadyNormalized = true)
         val periodTotals = LinkedHashMap<Long, Double>()
         for (tx in transactions) {
             if (tx.deletedAt != null || tx.txType == TxType.TRANSFER) continue
@@ -545,18 +639,13 @@ object ValuationEngine {
 
 private fun normalizeCurrency(code: String): String = code.trim().uppercase(Locale.ROOT)
 
-private fun normalizeRates(fxRates: Map<String, Double>): Map<String, Double> {
-    val normalized = HashMap<String, Double>(fxRates.size)
-    for ((code, rate) in fxRates) {
-        val key = normalizeCurrency(code)
-        if (key.isNotEmpty()) normalized[key] = rate
-    }
-    return normalized
-}
-
 /** 一次解析好的汇率上下文，避免在循环里重复规范化。 */
-private class FxResolver(fxRates: Map<String, Double>) {
-    private val rates: Map<String, Double> = normalizeRates(fxRates)
+private class FxResolver(
+    fxRates: Map<String, Double>,
+    alreadyNormalized: Boolean = false,
+) {
+    private val rates: Map<String, Double> =
+        if (alreadyNormalized) fxRates else ValuationEngine.normalizeFxRates(fxRates)
 
     fun toCny(amount: Double, currency: String): Conversion {
         val code = normalizeCurrency(currency)

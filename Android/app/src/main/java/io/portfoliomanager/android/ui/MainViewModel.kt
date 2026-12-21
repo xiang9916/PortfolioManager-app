@@ -2,10 +2,11 @@ package io.portfoliomanager.android.ui
 
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.Immutable
 import io.portfoliomanager.android.data.AppSnapshot
 import io.portfoliomanager.android.data.CsvImportReport
 import io.portfoliomanager.android.data.JsonImportReport
-import io.portfoliomanager.android.data.LedgerRepository
+import io.portfoliomanager.android.data.LedgerStore
 import io.portfoliomanager.android.data.XlsxImportReport
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.AccountBalances
@@ -38,6 +39,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** 明细页视图：记录（日历 + 流水）与报表（走势 + 类别）。 */
 enum class DetailsSubTab { RECORDS, CHARTS }
@@ -54,7 +56,205 @@ fun emptySnapshot(): AppSnapshot = AppSnapshot(
     syncMeta = SyncMeta(deviceId = ""),
 )
 
-/** 由快照与展示偏好唯一派生全部 UI 状态；派生估值惰性计算并随实例缓存。 */
+/** 不可变派生索引：同一快照数据 + 展示偏好的估值结果只算一次，随状态 copy 引用继承。 */
+@Immutable
+data class SnapshotDerivedIndex(
+    val fxRates: Map<String, Double>,
+    val normalizedFxRates: Map<String, Double>,
+    val activeAccounts: List<Account>,
+    val archivedAccounts: List<Account>,
+    val allActiveAccounts: List<Account>,
+    val activeCategories: List<Category>,
+    val activeTransactions: List<LedgerTransaction>,
+    val accountsById: Map<Long, Account>,
+    val categoriesById: Map<Long, Category>,
+    val assetsByKey: Map<String, Asset>,
+    val holdingsByKey: Map<String, Holding>,
+    val quotesByKey: Map<String, Quote>,
+    val netWorthCurrency: String,
+    val netWorthSummary: NetWorthSummary,
+    val monthlyYearMonth: String,
+    val monthlyStats: MonthlySummary,
+    val homePeriod: HomePeriod,
+    val homeAnchorDate: String,
+    val homeCategoryTotals: List<CategoryPeriodTotal>,
+    val homeExpenseTotalCny: Double,
+    val homeIncomeTotalCny: Double,
+    val missingFxCurrencies: Set<String>,
+    val sourceSnapshot: AppSnapshot,
+) {
+    /** 只有七张业务表的引用真正变化才失效；syncMeta（主题等）变化可复用全部估值缓存。 */
+    fun matchesSnapshotData(snapshot: AppSnapshot): Boolean =
+        sourceSnapshot.accounts === snapshot.accounts &&
+            sourceSnapshot.categories === snapshot.categories &&
+            sourceSnapshot.transactions === snapshot.transactions &&
+            sourceSnapshot.assets === snapshot.assets &&
+            sourceSnapshot.holdings === snapshot.holdings &&
+            sourceSnapshot.fxRates === snapshot.fxRates &&
+            sourceSnapshot.quotes === snapshot.quotes
+
+    fun matchesPrefs(
+        displayCurrency: String,
+        selectedYearMonth: String,
+        homePeriod: HomePeriod,
+        homeAnchorDate: String,
+    ): Boolean =
+        netWorthCurrency == normalizeCurrencyKey(displayCurrency) &&
+            monthlyYearMonth == selectedYearMonth &&
+            this.homePeriod == homePeriod &&
+            this.homeAnchorDate == homeAnchorDate
+
+    fun matches(
+        snapshot: AppSnapshot,
+        displayCurrency: String,
+        selectedYearMonth: String,
+        homePeriod: HomePeriod,
+        homeAnchorDate: String,
+    ): Boolean = matchesSnapshotData(snapshot) &&
+        matchesPrefs(displayCurrency, selectedYearMonth, homePeriod, homeAnchorDate)
+
+    companion object {
+        /**
+         * 精准派生：快照业务数据不变时只算偏好变化的受影响项；其余列表、map 与估值保持原引用。
+         * 传入 previous 可在 UI 线程 copy 的兜底路径中仍避免重复计算无关项。
+         */
+        fun derive(
+            snapshot: AppSnapshot,
+            displayCurrency: String,
+            selectedYearMonth: String,
+            homePeriod: HomePeriod,
+            homeAnchorDate: String,
+            previous: SnapshotDerivedIndex? = null,
+        ): SnapshotDerivedIndex {
+            val currencyKey = normalizeCurrencyKey(displayCurrency)
+            if (previous != null && previous.matchesSnapshotData(snapshot)) {
+                val sameNetWorth = previous.netWorthCurrency == currencyKey
+                val sameMonthly = previous.monthlyYearMonth == selectedYearMonth
+                val sameHome = previous.homePeriod == homePeriod && previous.homeAnchorDate == homeAnchorDate
+                if (sameNetWorth && sameMonthly && sameHome) return previous
+                val netWorth = if (sameNetWorth) {
+                    previous.netWorthSummary
+                } else {
+                    ValuationEngine.netWorthNormalized(
+                        accounts = snapshot.accounts,
+                        transactions = snapshot.transactions,
+                        holdings = snapshot.holdings,
+                        assets = snapshot.assets,
+                        quotes = previous.quotesByKey,
+                        normalizedFxRates = previous.normalizedFxRates,
+                        displayCurrency = currencyKey,
+                    )
+                }
+                val monthly = if (sameMonthly) {
+                    previous.monthlyStats
+                } else {
+                    val yearMonth = runCatching { YearMonth.parse(selectedYearMonth) }.getOrDefault(YearMonth.now())
+                    ValuationEngine.monthlySummaryNormalized(
+                        transactions = snapshot.transactions,
+                        categories = snapshot.categories,
+                        year = yearMonth.year,
+                        month = yearMonth.monthValue,
+                        normalizedFxRates = previous.normalizedFxRates,
+                    )
+                }
+                val home = if (sameHome) {
+                    previous.homeCategoryTotals
+                } else {
+                    ValuationEngine.computeCategoryTotalsForPeriodNormalized(
+                        period = homePeriod,
+                        anchorDate = homeAnchorDate,
+                        categories = snapshot.categories,
+                        transactions = snapshot.transactions,
+                        normalizedFxRates = previous.normalizedFxRates,
+                    )
+                }
+                val missingFx = if (netWorth === previous.netWorthSummary && monthly === previous.monthlyStats) {
+                    previous.missingFxCurrencies
+                } else {
+                    (netWorth.missingFxCurrencies + monthly.missingFxCurrencies).toSet()
+                }
+                return previous.copy(
+                    netWorthCurrency = currencyKey,
+                    netWorthSummary = netWorth,
+                    monthlyYearMonth = selectedYearMonth,
+                    monthlyStats = monthly,
+                    homePeriod = homePeriod,
+                    homeAnchorDate = homeAnchorDate,
+                    homeCategoryTotals = home,
+                    homeExpenseTotalCny = home.filter { it.category.txType == TxType.EXPENSE }.sumOf { it.amountCny },
+                    homeIncomeTotalCny = home.filter { it.category.txType == TxType.INCOME }.sumOf { it.amountCny },
+                    missingFxCurrencies = missingFx,
+                    sourceSnapshot = snapshot,
+                )
+            }
+
+            val fxRates = DefaultCatalog.fxRatesWithOverrides(snapshot.fxRates)
+            val normalizedFxRates = ValuationEngine.normalizeFxRates(fxRates)
+            val allActiveAccounts = snapshot.accounts.filter { it.deletedAt == null }
+            val activeAccounts = allActiveAccounts.filter { !it.archived }
+            val archivedAccounts = allActiveAccounts.filter { it.archived }
+            val activeCategories = snapshot.categories.filter { it.deletedAt == null }
+            val activeTransactions = snapshot.transactions.filter { it.deletedAt == null }
+            val accountsById = snapshot.accounts.associateBy { it.id }
+            val categoriesById = snapshot.categories.associateBy { it.id }
+            val assetsByKey = snapshot.assets.associateBy { it.key }
+            val holdingsByKey = snapshot.holdings.associateBy { it.assetKey }
+            val quotesByKey = snapshot.quotes.associateBy { it.symbol }
+            val netWorth = ValuationEngine.netWorthNormalized(
+                accounts = snapshot.accounts,
+                transactions = snapshot.transactions,
+                holdings = snapshot.holdings,
+                assets = snapshot.assets,
+                quotes = quotesByKey,
+                normalizedFxRates = normalizedFxRates,
+                displayCurrency = currencyKey,
+            )
+            val yearMonth = runCatching { YearMonth.parse(selectedYearMonth) }.getOrDefault(YearMonth.now())
+            val monthly = ValuationEngine.monthlySummaryNormalized(
+                transactions = snapshot.transactions,
+                categories = snapshot.categories,
+                year = yearMonth.year,
+                month = yearMonth.monthValue,
+                normalizedFxRates = normalizedFxRates,
+            )
+            val home = ValuationEngine.computeCategoryTotalsForPeriodNormalized(
+                period = homePeriod,
+                anchorDate = homeAnchorDate,
+                categories = snapshot.categories,
+                transactions = snapshot.transactions,
+                normalizedFxRates = normalizedFxRates,
+            )
+            return SnapshotDerivedIndex(
+                fxRates = fxRates,
+                normalizedFxRates = normalizedFxRates,
+                activeAccounts = activeAccounts,
+                archivedAccounts = archivedAccounts,
+                allActiveAccounts = allActiveAccounts,
+                activeCategories = activeCategories,
+                activeTransactions = activeTransactions,
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                assetsByKey = assetsByKey,
+                holdingsByKey = holdingsByKey,
+                quotesByKey = quotesByKey,
+                netWorthCurrency = currencyKey,
+                netWorthSummary = netWorth,
+                monthlyYearMonth = selectedYearMonth,
+                monthlyStats = monthly,
+                homePeriod = homePeriod,
+                homeAnchorDate = homeAnchorDate,
+                homeCategoryTotals = home,
+                homeExpenseTotalCny = home.filter { it.category.txType == TxType.EXPENSE }.sumOf { it.amountCny },
+                homeIncomeTotalCny = home.filter { it.category.txType == TxType.INCOME }.sumOf { it.amountCny },
+                missingFxCurrencies = (netWorth.missingFxCurrencies + monthly.missingFxCurrencies).toSet(),
+                sourceSnapshot = snapshot,
+            )
+        }
+    }
+}
+
+/** 由快照与展示偏好唯一派生全部 UI 状态；所有重计算由不可变派生索引预先承载。 */
+@Immutable
 data class MainUiState(
     val snapshot: AppSnapshot = emptySnapshot(),
     val displayCurrency: String = "CNY",
@@ -69,65 +269,56 @@ data class MainUiState(
     val loading: Boolean = false,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null,
+    /** 预先在后台（或构造时）算好的派生索引；UI-only copy 直接继承同一引用。 */
+    val derivedIndex: SnapshotDerivedIndex = SnapshotDerivedIndex.derive(
+        snapshot = snapshot,
+        displayCurrency = displayCurrency,
+        selectedYearMonth = selectedYearMonth,
+        homePeriod = homePeriod,
+        homeAnchorDate = homeAnchorDate,
+    ),
 ) {
-    val fxRates: Map<String, Double> by lazy { DefaultCatalog.fxRatesWithOverrides(snapshot.fxRates) }
-    val activeAccounts: List<Account> get() = snapshot.accounts.filter { it.deletedAt == null && !it.archived }
-    val archivedAccounts: List<Account> get() = snapshot.accounts.filter { it.deletedAt == null && it.archived }
-    val allActiveAccounts: List<Account> get() = snapshot.accounts.filter { it.deletedAt == null }
-    val activeCategories: List<Category> get() = snapshot.categories.filter { it.deletedAt == null }
-    val activeTransactions: List<LedgerTransaction> get() = snapshot.transactions.filter { it.deletedAt == null }
-    val accountsById: Map<Long, Account> by lazy { snapshot.accounts.associateBy { it.id } }
-    val categoriesById: Map<Long, Category> by lazy { snapshot.categories.associateBy { it.id } }
-    val assetsByKey: Map<String, Asset> by lazy { snapshot.assets.associateBy { it.key } }
-    val holdingsByKey: Map<String, Holding> by lazy { snapshot.holdings.associateBy { it.assetKey } }
-    val quotesByKey: Map<String, Quote> by lazy { snapshot.quotes.associateBy { it.symbol } }
+    /** 兼容外部直接 copy：仅当传入索引与当前快照/偏好不匹配时，按受影响项精准补齐。 */
+    private val activeDerivedIndex: SnapshotDerivedIndex =
+        derivedIndex.takeIf {
+            it.matches(snapshot, displayCurrency, selectedYearMonth, homePeriod, homeAnchorDate)
+        } ?: SnapshotDerivedIndex.derive(
+            snapshot = snapshot,
+            displayCurrency = displayCurrency,
+            selectedYearMonth = selectedYearMonth,
+            homePeriod = homePeriod,
+            homeAnchorDate = homeAnchorDate,
+            previous = derivedIndex,
+        )
+
+    val fxRates: Map<String, Double> get() = activeDerivedIndex.fxRates
+    val normalizedFxRates: Map<String, Double> get() = activeDerivedIndex.normalizedFxRates
+    val activeAccounts: List<Account> get() = activeDerivedIndex.activeAccounts
+    val archivedAccounts: List<Account> get() = activeDerivedIndex.archivedAccounts
+    val allActiveAccounts: List<Account> get() = activeDerivedIndex.allActiveAccounts
+    val activeCategories: List<Category> get() = activeDerivedIndex.activeCategories
+    val activeTransactions: List<LedgerTransaction> get() = activeDerivedIndex.activeTransactions
+    val accountsById: Map<Long, Account> get() = activeDerivedIndex.accountsById
+    val categoriesById: Map<Long, Category> get() = activeDerivedIndex.categoriesById
+    val assetsByKey: Map<String, Asset> get() = activeDerivedIndex.assetsByKey
+    val holdingsByKey: Map<String, Holding> get() = activeDerivedIndex.holdingsByKey
+    val quotesByKey: Map<String, Quote> get() = activeDerivedIndex.quotesByKey
 
     /** 总净资产汇总（展示币种净资产 + 证券持仓估值 + 账户余额）。 */
-    val netWorthSummary: NetWorthSummary by lazy {
-        ValuationEngine.netWorth(
-            accounts = snapshot.accounts,
-            transactions = snapshot.transactions,
-            holdings = snapshot.holdings,
-            assets = snapshot.assets,
-            quotes = quotesByKey,
-            fxRates = fxRates,
-            displayCurrency = displayCurrency,
-        )
-    }
+    val netWorthSummary: NetWorthSummary get() = activeDerivedIndex.netWorthSummary
     val accountBalances: AccountBalances get() = netWorthSummary.accountBalances
     val portfolioValuation: SecuritiesValuation get() = netWorthSummary.securities
-    val monthlyStats: MonthlySummary by lazy {
-        val yearMonth = runCatching { YearMonth.parse(selectedYearMonth) }.getOrDefault(YearMonth.now())
-        ValuationEngine.monthlySummary(
-            transactions = snapshot.transactions,
-            categories = snapshot.categories,
-            year = yearMonth.year,
-            month = yearMonth.monthValue,
-            fxRates = fxRates,
-        )
-    }
+    val monthlyStats: MonthlySummary get() = activeDerivedIndex.monthlyStats
     val calendarDayMap: Map<String, DaySummary> get() = monthlyStats.daily
 
     /** 主页 3 列分类卡片数据：按 homePeriod + homeAnchorDate 汇总。 */
-    val homeCategoryTotals: List<CategoryPeriodTotal> by lazy {
-        ValuationEngine.computeCategoryTotalsForPeriod(
-            period = homePeriod,
-            anchorDate = homeAnchorDate,
-            categories = snapshot.categories,
-            transactions = snapshot.transactions,
-            fxRates = fxRates,
-        )
-    }
+    val homeCategoryTotals: List<CategoryPeriodTotal> get() = activeDerivedIndex.homeCategoryTotals
 
     /** 主页当前周期支出合计（CNY）。 */
-    val homeExpenseTotalCny: Double by lazy {
-        homeCategoryTotals.filter { it.category.txType == TxType.EXPENSE }.sumOf { it.amountCny }
-    }
+    val homeExpenseTotalCny: Double get() = activeDerivedIndex.homeExpenseTotalCny
 
     /** 主页当前周期收入合计（CNY）。 */
-    val homeIncomeTotalCny: Double by lazy {
-        homeCategoryTotals.filter { it.category.txType == TxType.INCOME }.sumOf { it.amountCny }
-    }
+    val homeIncomeTotalCny: Double get() = activeDerivedIndex.homeIncomeTotalCny
 
     /** 现金 + 储蓄 + 电子钱包 + 证券账户现金，全部折 CNY。 */
     val totalCashCny: Double get() =
@@ -138,9 +329,7 @@ data class MainUiState(
     val totalDebtCny: Double get() = netWorthSummary.creditCardDebtCny
 
     /** 任意涉及的币种缺汇率时提示，按 1:1 估算。 */
-    val missingFxCurrencies: Set<String> by lazy {
-        (netWorthSummary.missingFxCurrencies + monthlyStats.missingFxCurrencies).toSet()
-    }
+    val missingFxCurrencies: Set<String> get() = activeDerivedIndex.missingFxCurrencies
 
     /** 当前选中日期（仅当属于所选月份）。 */
     val selectedDate: String?
@@ -150,7 +339,7 @@ data class MainUiState(
 
     /** 把 CNY 金额折成当前展示币种。 */
     fun convertFromCny(amountCny: Double): Double =
-        ValuationEngine.convert(amountCny, "CNY", displayCurrency, fxRates).amount
+        ValuationEngine.convertNormalized(amountCny, "CNY", displayCurrency, normalizedFxRates).amount
 
     /** 展示币种金额文案（去多余尾零）。 */
     fun displayMoney(amountCny: Double, signed: Boolean = false): String =
@@ -161,12 +350,15 @@ data class MainUiState(
         formatPlainTrimMoney(convertFromCny(amountCny), displayCurrency)
 }
 
+private fun normalizeCurrencyKey(code: String): String =
+    code.trim().uppercase(Locale.ROOT).ifEmpty { "CNY" }
+
 /**
- * 轻量状态管理：持有 LedgerRepository，全部 DB 读写都在单线程执行器上串行执行，
- * 结果回主线程写入 [state]。不依赖 ViewModel/Hilt 等外部库。
+ * 轻量状态管理：持有 LedgerStore（生产为 LedgerRepository），全部 DB 读写都在单线程执行器上串行执行，
+ * 估值派生也在执行器内预先完成，结果回主线程写入 [state]。不依赖 ViewModel/Hilt 等外部库。
  */
 class MainViewModel(
-    private val repository: LedgerRepository,
+    private val repository: LedgerStore,
     private val now: () -> Long = System::currentTimeMillis,
     private val today: () -> String = { LocalDate.now().toString() },
 ) {
@@ -195,16 +387,78 @@ class MainViewModel(
         refresh()
     }
 
-    /** 释放后台线程与数据库连接。 */
+    /** 释放后台线程与数据库连接：先拒绝新回调，再把关闭排到 IO 队列尾部，短等待不阻塞主线程。 */
     fun close() {
         if (closed) return
         closed = true
         runCatching { mainHandler?.removeCallbacksAndMessages(null) }
-        runCatching { executor.shutdownNow() }
-        runCatching { repository.close() }
+        val closeTask = Runnable { runCatching { repository.close() } }
+        val queued = runCatching { executor.execute(closeTask) }.isSuccess
+        runCatching { executor.shutdown() }
+        if (!queued) {
+            runCatching { closeTask.run() }
+        }
+        runCatching { executor.awaitTermination(CLOSE_WAIT_MILLIS, TimeUnit.MILLISECONDS) }
     }
 
     // ---- 状态派生与提示 ----
+
+    private data class DerivedPreferences(
+        val displayCurrency: String,
+        val selectedYearMonth: String,
+        val homePeriod: HomePeriod,
+        val homeAnchorDate: String,
+    ) {
+        companion object {
+            fun from(state: MainUiState) = DerivedPreferences(
+                displayCurrency = state.displayCurrency,
+                selectedYearMonth = state.selectedYearMonth,
+                homePeriod = state.homePeriod,
+                homeAnchorDate = state.homeAnchorDate,
+            )
+        }
+    }
+
+    /** 如果排队期间偏好又变了，只按最新偏好补算其受影响项；正常路径不会进入主线程重算。 */
+    private fun alignedDerived(
+        snapshot: AppSnapshot,
+        precomputed: SnapshotDerivedIndex,
+        latest: MainUiState,
+    ): SnapshotDerivedIndex = if (
+        precomputed.matches(
+            snapshot,
+            latest.displayCurrency,
+            latest.selectedYearMonth,
+            latest.homePeriod,
+            latest.homeAnchorDate,
+        )
+    ) {
+        precomputed
+    } else {
+        SnapshotDerivedIndex.derive(
+            snapshot = snapshot,
+            displayCurrency = latest.displayCurrency,
+            selectedYearMonth = latest.selectedYearMonth,
+            homePeriod = latest.homePeriod,
+            homeAnchorDate = latest.homeAnchorDate,
+            previous = precomputed,
+        )
+    }
+
+    private fun derivedFor(
+        state: MainUiState,
+        displayCurrency: String = state.displayCurrency,
+        selectedYearMonth: String = state.selectedYearMonth,
+        homePeriod: HomePeriod = state.homePeriod,
+        homeAnchorDate: String = state.homeAnchorDate,
+    ): SnapshotDerivedIndex = SnapshotDerivedIndex.derive(
+        snapshot = state.snapshot,
+        displayCurrency = displayCurrency,
+        selectedYearMonth = selectedYearMonth,
+        homePeriod = homePeriod,
+        homeAnchorDate = homeAnchorDate,
+        previous = state.derivedIndex,
+    )
 
     private fun post(block: () -> Unit) {
         if (closed) return
@@ -239,36 +493,70 @@ class MainViewModel(
 
     // ---- 读取与筛选 ----
 
-    /** 重新从本地 SQLite 加载全部快照。 */
+    /** 重新从本地 SQLite 加载全部快照；派生索引与估值在后台执行器内一次算好再回主线程。 */
     fun refresh() {
         if (closed) return
-        _state.value = _state.value.copy(loading = true, errorMessage = null)
+        val current = _state.value
+        val prefs = DerivedPreferences.from(current)
+        val previous = current.derivedIndex
+        _state.value = current.copy(loading = true, errorMessage = null)
         executor.execute {
-            val outcome = runCatching { repository.loadSnapshot() }
+            val outcome = runCatching {
+                val snapshot = repository.loadSnapshot()
+                val derived = SnapshotDerivedIndex.derive(
+                    snapshot = snapshot,
+                    displayCurrency = prefs.displayCurrency,
+                    selectedYearMonth = prefs.selectedYearMonth,
+                    homePeriod = prefs.homePeriod,
+                    homeAnchorDate = prefs.homeAnchorDate,
+                    previous = previous,
+                )
+                snapshot to derived
+            }
             post {
-                outcome.onSuccess { snapshot ->
-                    _state.value = _state.value.copy(snapshot = snapshot, loading = false, errorMessage = null)
+                outcome.onSuccess { (snapshot, derived) ->
+                    val latest = _state.value
+                    _state.value = latest.copy(
+                        snapshot = snapshot,
+                        loading = false,
+                        errorMessage = null,
+                        derivedIndex = alignedDerived(snapshot, derived, latest),
+                    )
                 }.onFailure { error ->
-                    _state.value = _state.value.copy(loading = false, errorMessage = "读取本地数据失败：${error.userFacingMessage()}")
+                    val latest = _state.value
+                    _state.value = latest.copy(
+                        loading = false,
+                        errorMessage = "读取本地数据失败：${error.userFacingMessage()}",
+                    )
                 }
             }
         }
     }
 
-    /** 切换展示币种（仅限内置七种常用币种）。 */
+    /** 切换展示币种（仅限内置七种常用币种）；只重算净资产这一项。 */
     fun setDisplayCurrency(code: String) {
         val normalized = code.trim().uppercase(Locale.ROOT)
         if (DefaultCatalog.currencies.none { it.code == normalized }) {
             reportError("暂不支持展示币种：$code")
             return
         }
-        _state.value = _state.value.copy(displayCurrency = normalized)
+        val current = _state.value
+        if (current.displayCurrency == normalized) return
+        _state.value = current.copy(
+            displayCurrency = normalized,
+            derivedIndex = derivedFor(current, displayCurrency = normalized),
+        )
     }
 
     // ---- 主页周期与隐私遮罩 ----
 
     fun setHomePeriod(period: HomePeriod) {
-        _state.value = _state.value.copy(homePeriod = period)
+        val current = _state.value
+        if (current.homePeriod == period) return
+        _state.value = current.copy(
+            homePeriod = period,
+            derivedIndex = derivedFor(current, homePeriod = period),
+        )
     }
 
     /** 点击主页中央文案：今天 → 本月 → 今年 循环。 */
@@ -278,24 +566,35 @@ class MainViewModel(
             HomePeriod.MONTH -> HomePeriod.YEAR
             HomePeriod.YEAR -> HomePeriod.DAY
         }
-        _state.value = _state.value.copy(homePeriod = next)
+        setHomePeriod(next)
     }
 
     /** 按当前周期平移主页锚定日期：日 +N 天、月 +N 月、年 +N 年。 */
     fun shiftHomeAnchor(delta: Long) {
-        val current = runCatching { LocalDate.parse(_state.value.homeAnchorDate) }.getOrNull()
+        val current = _state.value
+        val anchor = runCatching { LocalDate.parse(current.homeAnchorDate) }.getOrNull()
             ?: runCatching { LocalDate.parse(today()) }.getOrNull()
             ?: return
-        val target = when (_state.value.homePeriod) {
-            HomePeriod.DAY -> current.plusDays(delta)
-            HomePeriod.MONTH -> current.plusMonths(delta)
-            HomePeriod.YEAR -> current.plusYears(delta)
-        }
-        _state.value = _state.value.copy(homeAnchorDate = target.toString())
+        val target = when (current.homePeriod) {
+            HomePeriod.DAY -> anchor.plusDays(delta)
+            HomePeriod.MONTH -> anchor.plusMonths(delta)
+            HomePeriod.YEAR -> anchor.plusYears(delta)
+        }.toString()
+        if (target == current.homeAnchorDate) return
+        _state.value = current.copy(
+            homeAnchorDate = target,
+            derivedIndex = derivedFor(current, homeAnchorDate = target),
+        )
     }
 
     fun setHomeAnchorToday() {
-        _state.value = _state.value.copy(homeAnchorDate = today())
+        val current = _state.value
+        val target = today()
+        if (target == current.homeAnchorDate) return
+        _state.value = current.copy(
+            homeAnchorDate = target,
+            derivedIndex = derivedFor(current, homeAnchorDate = target),
+        )
     }
 
     fun togglePrivacyMasked() {
@@ -310,26 +609,63 @@ class MainViewModel(
         _state.value = _state.value.copy(detailsSubTab = tab)
     }
 
-    /** 切换并持久化外观主题；未知 id 拒绝写入并提示。 */
+    /** 乐观切换外观：立即复用除 syncMeta 外的全部缓存，后台只写 theme_id，不重读八张表。 */
     fun setThemePreset(themeId: String) {
         val preset = LedgerThemePreset.entries.firstOrNull { it.id == themeId.trim() }
         if (preset == null) {
             reportError("未知外观主题：$themeId")
             return
         }
-        submit(block = { repository -> repository.setThemeId(preset.id) })
+        val current = _state.value
+        val previousThemeId = current.snapshot.syncMeta.themeId
+        if (previousThemeId != preset.id) {
+            _state.value = current.copy(
+                snapshot = current.snapshot.copy(
+                    syncMeta = current.snapshot.syncMeta.copy(themeId = preset.id),
+                ),
+                errorMessage = null,
+            )
+        }
+        if (closed) return
+        runCatching {
+            executor.execute {
+                val outcome = runCatching { repository.setThemeId(preset.id) }
+                outcome.onFailure { error ->
+                    post {
+                        val latest = _state.value
+                        val revert = latest.snapshot.syncMeta.themeId == preset.id
+                        _state.value = latest.copy(
+                            snapshot = if (revert) {
+                                latest.snapshot.copy(
+                                    syncMeta = latest.snapshot.syncMeta.copy(themeId = previousThemeId),
+                                )
+                            } else {
+                                latest.snapshot
+                            },
+                            errorMessage = "保存外观主题失败：${error.userFacingMessage()}",
+                        )
+                    }
+                }
+            }
+        }
     }
 
-    /** 按月切换；回到本月时自动选中今天，其余月份清空选中日期。 */
+    /** 按月切换；回到本月时自动选中今天，其余月份清空选中日期；只重算月度统计。 */
     fun shiftMonth(delta: Long) {
-        val current = runCatching { YearMonth.parse(_state.value.selectedYearMonth) }.getOrDefault(YearMonth.now())
-        val target = current.plusMonths(delta)
+        val current = _state.value
+        val month = runCatching { YearMonth.parse(current.selectedYearMonth) }.getOrDefault(YearMonth.now())
+        val target = month.plusMonths(delta)
         val key = target.toString()
         val selected = if (target == YearMonth.now()) today() else null
-        _state.value = _state.value.copy(selectedYearMonth = key, selectedCalendarDate = selected)
+        if (key == current.selectedYearMonth && selected == current.selectedCalendarDate) return
+        _state.value = current.copy(
+            selectedYearMonth = key,
+            selectedCalendarDate = selected,
+            derivedIndex = derivedFor(current, selectedYearMonth = key),
+        )
     }
 
-    /** 选中日历日期；仅接受所选月份内的合法 YYYY-MM-DD。 */
+    /** 选中日历日期；仅接受所选月份内的合法 YYYY-MM-DD，纯 UI 字段不触发估值重算。 */
     fun selectCalendarDate(date: String?) {
         if (date == null) {
             _state.value = _state.value.copy(selectedCalendarDate = null)
@@ -343,42 +679,57 @@ class MainViewModel(
         _state.value = _state.value.copy(selectedCalendarDate = normalized)
     }
 
-    // ---- 通用写操作：先落库，再重读快照并回主线程通知 ----
+    // ---- 通用写操作：后台落库 + 重读快照 + 预计算派生索引，再回主线程通知 ----
 
     private fun <T> submit(
         successMessage: ((T) -> String)? = null,
         onDone: ((Result<T>) -> Unit)? = null,
-        block: (LedgerRepository) -> T,
+        block: (LedgerStore) -> T,
     ) {
         if (closed) {
             onDone?.invoke(Result.failure(IllegalStateException("应用已关闭")))
             return
         }
+        val current = _state.value
+        val prefs = DerivedPreferences.from(current)
+        val previous = current.derivedIndex
         executor.execute {
             val outcome = runCatching {
                 val value = block(repository)
-                value to repository.loadSnapshot()
+                val snapshot = repository.loadSnapshot()
+                val derived = SnapshotDerivedIndex.derive(
+                    snapshot = snapshot,
+                    displayCurrency = prefs.displayCurrency,
+                    selectedYearMonth = prefs.selectedYearMonth,
+                    homePeriod = prefs.homePeriod,
+                    homeAnchorDate = prefs.homeAnchorDate,
+                    previous = previous,
+                )
+                value to (snapshot to derived)
             }
             post {
                 outcome.onSuccess { pair ->
                     val value = pair.first
-                    val snapshot = pair.second
+                    val snapshot = pair.second.first
+                    val derived = pair.second.second
+                    val latest = _state.value
                     val message = successMessage?.invoke(value)
-                    _state.value = _state.value.copy(
+                    _state.value = latest.copy(
                         snapshot = snapshot,
                         loading = false,
                         errorMessage = null,
-                        snackbarMessage = message ?: _state.value.snackbarMessage,
+                        snackbarMessage = message ?: latest.snackbarMessage,
+                        derivedIndex = alignedDerived(snapshot, derived, latest),
                     )
                     onDone?.invoke(Result.success(value))
                 }.onFailure { error ->
-                    _state.value = _state.value.copy(errorMessage = error.userFacingMessage(), loading = false)
+                    val latest = _state.value
+                    _state.value = latest.copy(errorMessage = error.userFacingMessage(), loading = false)
                     onDone?.invoke(Result.failure(error))
                 }
             }
         }
     }
-
     // ---- 账户 ----
 
     fun saveAccount(account: Account, onDone: ((Result<Long>) -> Unit)? = null) {
@@ -536,7 +887,7 @@ class MainViewModel(
         if (!price.isFinite() || price <= 0.0) { rejected("最新价必须大于 0", onDone); return }
         val quoteDate = date.trim().ifEmpty { today() }
         if (!isValidDate(quoteDate)) { rejected("报价日期格式应为 YYYY-MM-DD", onDone); return }
-        val currency = _state.value.snapshot.assets.firstOrNull { it.key == key }?.currency
+        val currency = _state.value.assetsByKey[key]?.currency
         val quote = Quote(symbol = key, price = price, currency = currency, date = quoteDate, source = "manual")
         submit(successMessage = { "已更新 $key 最新价" }, onDone = onDone) { repo -> repo.upsertQuote(quote) }
     }
@@ -560,7 +911,7 @@ class MainViewModel(
 
     // ---- 导出（内容生成在后台线程，结果回主线程交给 SAF） ----
 
-    private fun exportTask(block: (LedgerRepository) -> String, onReady: (Result<String>) -> Unit) {
+    private fun exportTask(block: (LedgerStore) -> String, onReady: (Result<String>) -> Unit) {
         if (closed) {
             onReady(Result.failure(IllegalStateException("应用已关闭")))
             return
@@ -644,6 +995,7 @@ class MainViewModel(
 
     companion object {
         private val CURRENCY_REGEX = Regex("^[A-Z]{3}$")
+        private const val CLOSE_WAIT_MILLIS = 200L
     }
 }
 

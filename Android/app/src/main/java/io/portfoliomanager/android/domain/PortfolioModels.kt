@@ -1,6 +1,9 @@
 package io.portfoliomanager.android.domain
 
+import androidx.compose.runtime.Immutable
+
 /** 资产（Schema v10 assets 行）。 */
+@Immutable
 data class Asset(
     val id: Long? = null,
     val key: String,
@@ -16,6 +19,7 @@ data class Asset(
 )
 
 /** 持仓（Schema v10 holdings 行）。costBasis 为 holding 币种口径的总成本。 */
+@Immutable
 data class Holding(
     val id: Long? = null,
     val assetKey: String,
@@ -26,6 +30,7 @@ data class Holding(
 )
 
 /** 币种到人民币的汇率（Schema v10 fx_rates 行）。 */
+@Immutable
 data class FxRate(
     val currency: String,
     val rateToCny: Double,
@@ -36,6 +41,7 @@ data class FxRate(
 }
 
 /** 最新报价（Schema v10 quotes 行；symbol 在落库口径中承载 asset key）。 */
+@Immutable
 data class Quote(
     val symbol: String,
     val price: Double,
@@ -45,6 +51,7 @@ data class Quote(
 )
 
 /** 组合快照（Schema v10 snapshots 行）。 */
+@Immutable
 data class Snapshot(
     val id: Long? = null,
     val date: String,
@@ -60,6 +67,7 @@ enum class FinancialPeriod(val wireValue: String) {
 }
 
 /** 期间收益汇总（Schema v10 income_periods 行）。 */
+@Immutable
 data class IncomePeriod(
     val id: Long? = null,
     val period: FinancialPeriod,
@@ -70,6 +78,7 @@ data class IncomePeriod(
 )
 
 /** 季度财务分析底稿（Schema v10 quarterly_reports 行）；null 表示尚未填写。 */
+@Immutable
 data class QuarterlyReport(
     val id: Long? = null,
     val periodEnd: String,
@@ -86,6 +95,7 @@ data class QuarterlyReport(
 )
 
 /** 一笔落库股息（Schema v10 dividends 行）。 */
+@Immutable
 data class DividendRecord(
     val assetKey: String,
     val exDate: String,
@@ -104,6 +114,7 @@ enum class DividendFetchStatus(val wireValue: String) {
 }
 
 /** 单个标的的股息抓取元数据（Schema v10 dividend_fetch_meta 行）。 */
+@Immutable
 data class DividendFetchMeta(
     val assetKey: String,
     val status: DividendFetchStatus,

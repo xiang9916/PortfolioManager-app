@@ -4,23 +4,30 @@ package io.portfoliomanager.android.ui
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -56,10 +63,12 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.portfoliomanager.android.domain.CategoryBreakdown
@@ -73,6 +82,9 @@ import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private val WEEKDAY_LABELS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+private val X_AXIS_LABEL_DAYS = intArrayOf(5, 10, 15, 20, 25, 30)
 
 /** 明细页：记录（收支日历 + 搜索流水）与报表（走势折线 + 类别环形图）。 */
 @Composable
@@ -210,14 +222,14 @@ private fun RecordsView(
     val theme = LocalLedgerTheme.current
     val month = remember(state.selectedYearMonth) { runCatching { YearMonth.parse(state.selectedYearMonth) }.getOrDefault(YearMonth.now()) }
     val query = state.searchQuery.trim()
-    val monthTransactions = remember(state.snapshot.transactions, state.snapshot.categories, state.selectedYearMonth, query) {
+    val monthTransactions = remember(state.activeTransactions, state.categoriesById, state.selectedYearMonth, query) {
         val prefix = "${state.selectedYearMonth}-"
-        state.snapshot.transactions
-            .filter { it.deletedAt == null && it.date.startsWith(prefix) }
+        val lowered = query.lowercase(Locale.ROOT)
+        state.activeTransactions
+            .filter { it.date.startsWith(prefix) }
             .filter { tx ->
                 if (query.isEmpty()) return@filter true
                 val category = tx.categoryId?.let { state.categoriesById[it] }
-                val lowered = query.lowercase(Locale.ROOT)
                 listOfNotNull(category?.name, tx.subcategory, tx.note, tx.uuid)
                     .any { it.lowercase(Locale.ROOT).contains(lowered) }
             }
@@ -228,7 +240,7 @@ private fun RecordsView(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.missingFxCurrencies.isNotEmpty()) {
             item(key = "details-fx") {
@@ -253,7 +265,12 @@ private fun RecordsView(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     color = theme.surface,
-                    shadowElevation = 2.dp,
+                    shadowElevation = 0.dp,
+                    border = if (theme.isDark) {
+                        BorderStroke(1.dp, theme.hairline.copy(alpha = 0.78f))
+                    } else {
+                        BorderStroke(1.dp, theme.hairline)
+                    },
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
@@ -296,12 +313,18 @@ private fun RecordsView(
             }
         } else {
             grouped.forEach { (date, dayTransactions) ->
-                item(key = "day-$date") {
-                    DayTransactionCard(
-                        date = date,
-                        dayTransactions = dayTransactions,
+                item(key = "day-header-$date", contentType = "records-day-header") {
+                    DayHeader(date = date, state = state)
+                }
+                itemsIndexed(
+                    items = dayTransactions,
+                    key = { index, tx -> "tx-${tx.id}-${tx.uuid.ifEmpty { index.toString() }}" },
+                    contentType = { _, _ -> "records-transaction" },
+                ) { _, tx ->
+                    TransactionDetailCard(
+                        tx = tx,
                         state = state,
-                        onEditTransaction = onEditTransaction,
+                        onClick = { onEditTransaction(tx) },
                     )
                 }
             }
@@ -316,20 +339,20 @@ private fun CalendarCard(
     onSelectDate: (String?) -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
-    val weekdays = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-    val leading = month.atDay(1).dayOfWeek.value - 1
-    val daysInMonth = month.lengthOfMonth()
-    val cells = remember(state.selectedYearMonth) {
+    val cells = remember(month) {
+        val leading = month.atDay(1).dayOfWeek.value - 1
+        val daysInMonth = month.lengthOfMonth()
         val list = mutableListOf<String?>()
         repeat(leading) { list += null }
         for (day in 1..daysInMonth) list += month.atDay(day).toString()
         while (list.size % 7 != 0) list += null
         list
     }
+    val weeks = remember(cells) { cells.chunked(7) }
     val stats = state.monthlyStats
     SectionCard(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            weekdays.forEach { label ->
+            WEEKDAY_LABELS.forEach { label ->
                 Text(
                     text = label,
                     modifier = Modifier.weight(1f),
@@ -340,14 +363,14 @@ private fun CalendarCard(
             }
         }
         Spacer(Modifier.height(8.dp))
-        cells.chunked(7).forEach { week ->
+        weeks.forEach { week ->
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 week.forEach { date ->
                     if (date == null) {
-                        Spacer(Modifier.weight(1f).height(54.dp))
+                        Spacer(Modifier.weight(1f).fillMaxHeight().heightIn(min = 60.dp))
                     } else {
                         val dayNumber = date.takeLast(2).trimStart('0')
                         val selected = date == state.selectedCalendarDate
@@ -356,19 +379,22 @@ private fun CalendarCard(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(54.dp)
+                                .fillMaxHeight()
+                                .heightIn(min = 60.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (selected) theme.accent else theme.trackGray.copy(alpha = 0.55f))
                                 .clickable { onSelectDate(if (selected) null else date) },
                         ) {
                             Column(
-                                modifier = Modifier.fillMaxSize().padding(top = 4.dp),
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 1.dp, vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(
                                     text = dayNumber,
-                                    fontSize = 11.sp,
-                                    lineHeight = 13.sp,
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     fontWeight = if (selected || today) FontWeight.Bold else FontWeight.Medium,
                                     color = when {
                                         selected -> theme.accentInk
@@ -381,21 +407,25 @@ private fun CalendarCard(
                                 if (income > 0.0) {
                                     Text(
                                         text = "收${formatCompactMoney(income, "CNY")}",
-                                        fontSize = 8.sp,
-                                        lineHeight = 10.sp,
+                                        fontSize = 9.sp,
+                                        lineHeight = 11.sp,
                                         color = theme.income,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Clip,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 1.dp),
                                     )
                                 }
                                 if (expense > 0.0) {
                                     Text(
                                         text = "支${formatCompactMoney(expense, "CNY")}",
-                                        fontSize = 8.sp,
-                                        lineHeight = 10.sp,
+                                        fontSize = 9.sp,
+                                        lineHeight = 11.sp,
                                         color = theme.expense,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Clip,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 1.dp),
                                     )
                                 }
                             }
@@ -436,50 +466,54 @@ private fun CalendarFooterItem(label: String, value: String, color: Color, modif
 }
 
 @Composable
-private fun DayTransactionCard(
-    date: String,
-    dayTransactions: List<LedgerTransaction>,
-    state: MainUiState,
-    onEditTransaction: (LedgerTransaction) -> Unit,
-) {
+private fun DayHeader(date: String, state: MainUiState) {
     val theme = LocalLedgerTheme.current
     val day = state.calendarDayMap[date]
     val income = day?.incomeCny ?: 0.0
     val expense = day?.expenseCny ?: 0.0
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "${formatMonthDay(date)} ${weekdayLabel(date)}",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = theme.inkPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            if (income > 0.0) {
-                Text("收 ${state.displayMoney(income)}", style = MaterialTheme.typography.labelSmall, color = theme.income, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(8.dp))
-            }
-            if (expense > 0.0) {
-                Text("支 ${state.displayMoney(expense)}", style = MaterialTheme.typography.labelSmall, color = theme.expense, fontWeight = FontWeight.SemiBold)
-            }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "${formatMonthDay(date)} ${weekdayLabel(date)}",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = theme.inkPrimary,
+            modifier = Modifier.weight(1f),
+        )
+        if (income > 0.0) {
+            Text("收 ${state.displayMoney(income)}", style = MaterialTheme.typography.labelSmall, color = theme.income, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(8.dp))
         }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = theme.surface,
-            shadowElevation = 2.dp,
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-                dayTransactions.forEachIndexed { index, tx ->
-                    if (index > 0) {
-                        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
-                    }
-                    TransactionDetailRow(tx = tx, state = state, onClick = { onEditTransaction(tx) })
-                }
-            }
+        if (expense > 0.0) {
+            Text("支 ${state.displayMoney(expense)}", style = MaterialTheme.typography.labelSmall, color = theme.expense, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun TransactionDetailCard(
+    tx: LedgerTransaction,
+    state: MainUiState,
+    onClick: () -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = theme.surface,
+        contentColor = theme.inkPrimary,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = if (theme.isDark) {
+            BorderStroke(1.dp, theme.hairline.copy(alpha = 0.78f))
+        } else {
+            BorderStroke(1.dp, theme.hairline)
+        },
+    ) {
+        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            TransactionDetailRow(tx = tx, state = state, onClick = onClick)
         }
     }
 }
@@ -586,7 +620,8 @@ private fun ChartsView(state: MainUiState) {
     var showPercent by rememberSaveable { mutableStateOf(true) }
     val stats = state.monthlyStats
     val displayCurrency = state.displayCurrency
-    val dailyValues = remember(stats, displayCurrency, trendExpense) {
+    val normalizedFxRates = state.normalizedFxRates
+    val dailyValues = remember(stats, displayCurrency, trendExpense, normalizedFxRates) {
         val month = runCatching { YearMonth.parse(state.selectedYearMonth) }.getOrDefault(YearMonth.now())
         (1..month.lengthOfMonth()).map { day ->
             val date = month.atDay(day).toString()
@@ -597,6 +632,9 @@ private fun ChartsView(state: MainUiState) {
     }
     val breakdown: List<CategoryBreakdown> = remember(stats, categoryExpense) {
         (if (categoryExpense) stats.expenseByCategory else stats.incomeByCategory).filter { it.amountCny > 0.0 }
+    }
+    val convertedBreakdownAmounts = remember(breakdown, displayCurrency, normalizedFxRates) {
+        breakdown.map { state.convertFromCny(it.amountCny) }
     }
 
     LazyColumn(
@@ -662,9 +700,9 @@ private fun ChartsView(state: MainUiState) {
                 } else {
                     DonutChart(
                         breakdown = breakdown,
+                        convertedAmounts = convertedBreakdownAmounts,
                         displayCurrency = displayCurrency,
                         showPercent = showPercent,
-                        convert = { state.convertFromCny(it) },
                         labelColor = theme.inkPrimary,
                     )
                 }
@@ -684,34 +722,55 @@ private fun ChartsView(state: MainUiState) {
                         if (!categoryExpense) MaterialTheme.colorScheme.onTertiary else theme.textMuted,
                     ) { categoryExpense = false }
                 }
-                if (breakdown.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
-                    breakdown.forEachIndexed { index, item ->
-                        val color = ChartPalette[index % ChartPalette.size]
-                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
-                                Spacer(Modifier.width(7.dp))
-                                Text(item.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = theme.inkPrimary, modifier = Modifier.weight(1f))
-                                Text(
-                                    text = formatTrimMoney(state.convertFromCny(item.amountCny), displayCurrency),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = theme.inkPrimary,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = formatPercent(item.share * 100.0, 1, signed = false),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = theme.textMuted,
-                                )
-                            }
-                            Spacer(Modifier.height(5.dp))
-                            ProgressTrack(progress = item.share.toFloat(), color = color, trackColor = theme.trackGray, height = 6.dp)
-                        }
-                    }
-                }
             }
+        }
+        if (breakdown.isNotEmpty()) {
+            itemsIndexed(
+                items = breakdown,
+                key = { _, item -> "category-legend-${item.categoryId ?: "none"}-${item.name}" },
+                contentType = { _, _ -> "category-legend" },
+            ) { index, item ->
+                CategoryLegendCard(
+                    index = index,
+                    item = item,
+                    convertedAmount = convertedBreakdownAmounts[index],
+                    displayCurrency = displayCurrency,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryLegendCard(
+    index: Int,
+    item: CategoryBreakdown,
+    convertedAmount: Double,
+    displayCurrency: String,
+) {
+    val theme = LocalLedgerTheme.current
+    val color = ChartPalette[index % ChartPalette.size]
+    SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
+                Spacer(Modifier.width(7.dp))
+                Text(item.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = theme.inkPrimary, modifier = Modifier.weight(1f))
+                Text(
+                    text = formatTrimMoney(convertedAmount, displayCurrency),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.inkPrimary,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = formatPercent(item.share * 100.0, 1, signed = false),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.textMuted,
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            ProgressTrack(progress = item.share.toFloat(), color = color, trackColor = theme.trackGray, height = 6.dp)
         }
     }
 }
@@ -753,6 +812,150 @@ private fun TogglePill(label: String, selected: Boolean, bg: Color, fg: Color, o
     }
 }
 
+/** 折线图几何与绘图对象：只在 remember 内构建，Canvas 帧回调只读并绘制。 */
+private class TrendChartGeometry(
+    val left: Float,
+    val right: Float,
+    val tickLabelOffset: Float,
+    val tickBaselineOffset: Float,
+    val xBaseline: Float,
+    val gridY: FloatArray,
+    val gridStrokeWidth: Float,
+    val axisColor: Color,
+    val tickLabels: List<String>,
+    val labelPaint: Paint,
+    val hasLine: Boolean,
+    val areaPath: Path,
+    val areaBrush: Brush,
+    val averageY: Float,
+    val averageColor: Color,
+    val averageStrokeWidth: Float,
+    val dashEffect: PathEffect,
+    val linePath: Path,
+    val accent: Color,
+    val lineStroke: Stroke,
+    val pointsX: FloatArray,
+    val pointsY: FloatArray,
+    val pointFill: Color,
+    val pointFillRadius: Float,
+    val pointStrokeRadius: Float,
+    val xLabels: List<String>,
+    val xLabelPositions: FloatArray,
+)
+
+private fun buildTrendChartGeometry(
+    values: List<Double>,
+    yAxisTicks: List<Double>,
+    tickLabels: List<String>,
+    avgValue: Double,
+    accent: Color,
+    labelColor: Color,
+    axisColor: Color,
+    pointFill: Color,
+    widthPx: Float,
+    heightPx: Float,
+    density: Density,
+): TrendChartGeometry {
+    val left = with(density) { 48.dp.toPx() }
+    val right = widthPx - with(density) { 10.dp.toPx() }
+    val top = with(density) { 12.dp.toPx() }
+    val bottom = with(density) { 24.dp.toPx() }
+    val chartW = (widthPx - left - with(density) { 10.dp.toPx() }).coerceAtLeast(1f)
+    val chartH = (heightPx - top - bottom).coerceAtLeast(1f)
+    val labelPaint = Paint().apply {
+        color = labelColor.toArgb()
+        textSize = with(density) { 10.dp.toPx() }
+        isAntiAlias = true
+    }
+    val tickIntervals = yAxisTicks.lastIndex.coerceAtLeast(1)
+    val gridY = FloatArray(yAxisTicks.size) { index ->
+        top + chartH * (1f - index.toFloat() / tickIntervals)
+    }
+    val hasLine = values.size >= 2
+    val pointsX = FloatArray(if (hasLine) values.size else 0)
+    val pointsY = FloatArray(if (hasLine) values.size else 0)
+    val areaPath = Path()
+    val linePath = Path()
+    val maxValue = yAxisTicks.last().coerceAtLeast(1.0)
+    if (hasLine) {
+        val count = values.size
+        val denominator = (count - 1).toFloat()
+        var i = 0
+        while (i < count) {
+            val x = left + chartW * i.toFloat() / denominator
+            val y = top + chartH * (1f - (values[i] / maxValue).toFloat())
+            pointsX[i] = x
+            pointsY[i] = y
+            i++
+        }
+        areaPath.moveTo(pointsX[0], top + chartH)
+        i = 0
+        while (i < count) {
+            areaPath.lineTo(pointsX[i], pointsY[i])
+            i++
+        }
+        areaPath.lineTo(pointsX[count - 1], top + chartH)
+        areaPath.close()
+        linePath.moveTo(pointsX[0], pointsY[0])
+        i = 1
+        while (i < count) {
+            linePath.lineTo(pointsX[i], pointsY[i])
+            i++
+        }
+    }
+    val areaBrush = Brush.verticalGradient(
+        colors = listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.02f)),
+        startY = top,
+        endY = top + chartH,
+    )
+    val averageY = top + chartH * (1f - (avgValue / maxValue).toFloat())
+    val xLabelPositions = FloatArray(X_AXIS_LABEL_DAYS.size)
+    val xLabels = ArrayList<String>(X_AXIS_LABEL_DAYS.size)
+    if (hasLine) {
+        val denominator = (values.size - 1).toFloat()
+        for (day in X_AXIS_LABEL_DAYS) {
+            if (day <= values.size) {
+                xLabels += String.format(Locale.US, "%02d", day)
+                xLabelPositions[xLabels.lastIndex] =
+                    left + chartW * (day - 1).toFloat() / denominator
+            }
+        }
+    }
+    return TrendChartGeometry(
+        left = left,
+        right = right,
+        tickLabelOffset = with(density) { 6.dp.toPx() },
+        tickBaselineOffset = labelPaint.textSize * 0.35f,
+        xBaseline = heightPx - with(density) { 5.dp.toPx() },
+        gridY = gridY,
+        gridStrokeWidth = with(density) { 1.dp.toPx() },
+        axisColor = axisColor,
+        tickLabels = tickLabels,
+        labelPaint = labelPaint,
+        hasLine = hasLine,
+        areaPath = areaPath,
+        areaBrush = areaBrush,
+        averageY = averageY,
+        averageColor = accent.copy(alpha = 0.45f),
+        averageStrokeWidth = with(density) { 1.2.dp.toPx() },
+        dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 7f), 0f),
+        linePath = linePath,
+        accent = accent,
+        lineStroke = Stroke(
+            width = with(density) { 2.6.dp.toPx() },
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        ),
+        pointsX = pointsX,
+        pointsY = pointsY,
+        pointFill = pointFill,
+        pointFillRadius = with(density) { 3.4.dp.toPx() },
+        pointStrokeRadius = with(density) { 2.3.dp.toPx() },
+        xLabels = xLabels,
+        xLabelPositions = xLabelPositions,
+    )
+}
+
 /** 自定义 Canvas 主题色折线图：圆点节点 + 水平虚线日均参考线 + Y 轴刻度 + X 轴日期。 */
 @Composable
 private fun TrendChart(
@@ -763,163 +966,262 @@ private fun TrendChart(
     axisColor: Color,
     pointFill: Color,
 ) {
-    val yAxisTicks = trendAxisTicks(values)
-    val maxValue = yAxisTicks.last().coerceAtLeast(1.0)
-    val avgValue = if (values.isNotEmpty()) values.sum() / values.size else 0.0
-    val labelArgb = labelColor.toArgb()
-    Canvas(modifier = Modifier.fillMaxWidth().height(190.dp)) {
-        val left = 48.dp.toPx()
-        val right = 10.dp.toPx()
-        val top = 12.dp.toPx()
-        val bottom = 24.dp.toPx()
-        val chartW = (size.width - left - right).coerceAtLeast(1f)
-        val chartH = (size.height - top - bottom).coerceAtLeast(1f)
-        val labelPaint = Paint().apply {
-            color = labelArgb
-            textSize = 10.dp.toPx()
-            isAntiAlias = true
+    val density = LocalDensity.current
+    val yAxisTicks = remember(values) { trendAxisTicks(values) }
+    val avgValue = remember(values) { if (values.isNotEmpty()) values.sum() / values.size else 0.0 }
+    val tickLabels = remember(yAxisTicks, displayCurrency) {
+        yAxisTicks.map { formatCompactMoney(it, displayCurrency) }
+    }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(190.dp)) {
+        val widthPx = constraints.maxWidth.toFloat()
+        val heightPx = constraints.maxHeight.toFloat()
+        val geometry = remember(
+            values, yAxisTicks, tickLabels, avgValue, accent, labelColor, axisColor, pointFill,
+            widthPx, heightPx, density,
+        ) {
+            buildTrendChartGeometry(
+                values = values,
+                yAxisTicks = yAxisTicks,
+                tickLabels = tickLabels,
+                avgValue = avgValue,
+                accent = accent,
+                labelColor = labelColor,
+                axisColor = axisColor,
+                pointFill = pointFill,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                density = density,
+            )
         }
-        val tickIntervals = yAxisTicks.lastIndex.coerceAtLeast(1)
-        for (i in yAxisTicks.indices) {
-            val y = top + chartH * (1f - i.toFloat() / tickIntervals)
-            drawLine(axisColor, Offset(left, y), Offset(size.width - right, y), strokeWidth = 1.dp.toPx())
-            val tickValue = yAxisTicks[i]
-            labelPaint.textAlign = Paint.Align.RIGHT
-            val baseline = y + labelPaint.textSize * 0.35f
-            drawContext.canvas.nativeCanvas.drawText(formatCompactMoney(tickValue, displayCurrency), left - 6.dp.toPx(), baseline, labelPaint)
-        }
-        if (values.size < 2) return@Canvas
-        fun xAt(index: Int): Float = left + chartW * index.toFloat() / (values.size - 1).toFloat()
-        fun yAt(value: Double): Float = top + chartH * (1f - (value / maxValue).toFloat())
-        val areaPath = Path().apply {
-            moveTo(xAt(0), top + chartH)
-            for (i in values.indices) lineTo(xAt(i), yAt(values[i]))
-            lineTo(xAt(values.lastIndex), top + chartH)
-            close()
-        }
-        drawPath(
-            areaPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.02f)),
-                startY = top,
-                endY = top + chartH,
-            ),
-        )
-        val avgY = yAt(avgValue)
-        drawLine(
-            color = accent.copy(alpha = 0.45f),
-            start = Offset(left, avgY),
-            end = Offset(size.width - right, avgY),
-            strokeWidth = 1.2.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 7f), 0f),
-        )
-        val linePath = Path().apply {
-            moveTo(xAt(0), yAt(values[0]))
-            for (i in 1 until values.size) lineTo(xAt(i), yAt(values[i]))
-        }
-        drawPath(
-            linePath,
-            color = accent,
-            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        for (i in values.indices) {
-            val center = Offset(xAt(i), yAt(values[i]))
-            drawCircle(color = pointFill, radius = 3.4.dp.toPx(), center = center)
-            drawCircle(color = accent, radius = 2.3.dp.toPx(), center = center)
-        }
-        labelPaint.textAlign = Paint.Align.CENTER
-        val xLabelDays = listOf(5, 10, 15, 20, 25, 30)
-        val dayCount = values.size
-        xLabelDays.forEach { day ->
-            if (day <= dayCount) {
-                val x = xAt(day - 1)
-                drawContext.canvas.nativeCanvas.drawText(
-                    String.format(Locale.US, "%02d", day),
-                    x,
-                    size.height - 5.dp.toPx(),
-                    labelPaint,
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val g = geometry
+            val native = drawContext.canvas.nativeCanvas
+            var index = 0
+            while (index < g.gridY.size) {
+                val y = g.gridY[index]
+                drawLine(g.axisColor, Offset(g.left, y), Offset(g.right, y), strokeWidth = g.gridStrokeWidth)
+                g.labelPaint.textAlign = Paint.Align.RIGHT
+                native.drawText(
+                    g.tickLabels[index],
+                    g.left - g.tickLabelOffset,
+                    y + g.tickBaselineOffset,
+                    g.labelPaint,
                 )
+                index++
+            }
+            if (!g.hasLine) return@Canvas
+            drawPath(g.areaPath, brush = g.areaBrush)
+            drawLine(
+                color = g.averageColor,
+                start = Offset(g.left, g.averageY),
+                end = Offset(g.right, g.averageY),
+                strokeWidth = g.averageStrokeWidth,
+                pathEffect = g.dashEffect,
+            )
+            drawPath(g.linePath, color = g.accent, style = g.lineStroke)
+            index = 0
+            while (index < g.pointsX.size) {
+                val center = Offset(g.pointsX[index], g.pointsY[index])
+                drawCircle(color = g.pointFill, radius = g.pointFillRadius, center = center)
+                drawCircle(color = g.accent, radius = g.pointStrokeRadius, center = center)
+                index++
+            }
+            g.labelPaint.textAlign = Paint.Align.CENTER
+            index = 0
+            while (index < g.xLabels.size) {
+                native.drawText(g.xLabels[index], g.xLabelPositions[index], g.xBaseline, g.labelPaint)
+                index++
             }
         }
     }
+}
+
+private class DonutArc(val startAngle: Float, val sweepAngle: Float, val color: Color)
+private class DonutLeader(val path: Path, val color: Color)
+private data class DonutLabel(
+    val text: String,
+    val x: Float,
+    val baselineY: Float,
+    val side: Int,
+    val colorArgb: Int,
+)
+
+private data class DonutSpec(
+    val side: Int,
+    val desiredY: Float,
+    val x: Float,
+    val text: String,
+    val color: Color,
+)
+
+/** 环形图几何、Paint、Typeface 与标签布局：remember 一次，Canvas 帧内只复用。 */
+private class DonutChartGeometry(
+    val labelPaint: Paint,
+    val arcTopLeft: Offset,
+    val arcSize: Size,
+    val ringStroke: Stroke,
+    val leaderStroke: Stroke,
+    val arcs: List<DonutArc>,
+    val leaders: List<DonutLeader>,
+    val labels: List<DonutLabel>,
+)
+
+private fun buildDonutChartGeometry(
+    breakdown: List<CategoryBreakdown>,
+    convertedAmounts: List<Double>,
+    displayCurrency: String,
+    showPercent: Boolean,
+    labelColor: Color,
+    widthPx: Float,
+    heightPx: Float,
+    density: Density,
+): DonutChartGeometry {
+    val cx = widthPx / 2f
+    val cy = heightPx / 2f
+    val outer = minOf(widthPx * 0.17f, heightPx * 0.32f)
+    val ring = outer * 0.38f
+    val mid = outer - ring / 2f
+    val gap = if (breakdown.size > 1) 3.2f else 0f
+    val total = breakdown.sumOf { it.amountCny }.takeIf { it > 0.0 } ?: 1.0
+    val labelPaint = Paint().apply {
+        color = labelColor.toArgb()
+        textSize = with(density) { 11.dp.toPx() }
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        isAntiAlias = true
+    }
+    val arcs = ArrayList<DonutArc>(breakdown.size)
+    val leaders = ArrayList<DonutLeader>(breakdown.size)
+    val specs = ArrayList<DonutSpec>(breakdown.size)
+    var startAngle = -90f
+    breakdown.forEachIndexed { index, item ->
+        val color = ChartPalette[index % ChartPalette.size]
+        val fullSweep = (item.amountCny / total * 360.0).toFloat()
+        val sweep = (fullSweep - gap).coerceAtLeast(0.6f)
+        arcs += DonutArc(startAngle + gap / 2f, sweep, color)
+        if (index < 7 && (item.share >= 0.035 || breakdown.size <= 5)) {
+            val midAngleDeg = startAngle + fullSweep / 2f
+            val rad = Math.toRadians(midAngleDeg.toDouble())
+            val dirX = cos(rad).toFloat()
+            val dirY = sin(rad).toFloat()
+            val side = if (dirX >= 0f) 1 else -1
+            val outerPad = outer + with(density) { 2.dp.toPx() }
+            val p0 = Offset(cx + dirX * outerPad, cy + dirY * outerPad)
+            val elbowRadius = outer + with(density) { 22.dp.toPx() }
+            val p1 = Offset(
+                cx + dirX * elbowRadius + side * with(density) { 6.dp.toPx() },
+                cy + dirY * elbowRadius,
+            )
+            val labelX = cx + side * (outer + with(density) { 45.dp.toPx() })
+            val label = if (showPercent) {
+                "${(item.share * 100.0).roundToInt()}% ${item.name}"
+            } else {
+                "${formatTrimMoney(convertedAmounts[index], displayCurrency)} ${item.name}"
+            }
+            specs += DonutSpec(side, p1.y, labelX, label, color)
+            leaders += DonutLeader(
+                Path().apply {
+                    moveTo(p0.x, p0.y)
+                    lineTo(p1.x, p1.y)
+                    lineTo(labelX, p1.y)
+                },
+                color,
+            )
+        }
+        startAngle += fullSweep
+    }
+    val minGap = labelPaint.textSize * 1.45f
+    val maxY = heightPx - labelPaint.textSize * 0.6f
+    val labels = ArrayList<DonutLabel>(specs.size)
+    for (side in intArrayOf(-1, 1)) {
+        val sideSpecs = specs.filter { it.side == side }.sortedBy { it.desiredY }
+        var lastY = -Float.MAX_VALUE
+        for (spec in sideSpecs) {
+            val y = maxOf(spec.desiredY, lastY + minGap)
+            lastY = y
+            val clampedY = minOf(y, maxY)
+            labels += DonutLabel(
+                text = spec.text,
+                x = spec.x,
+                baselineY = clampedY + labelPaint.textSize * 0.35f,
+                side = side,
+                colorArgb = spec.color.toArgb(),
+            )
+        }
+    }
+    return DonutChartGeometry(
+        labelPaint = labelPaint,
+        arcTopLeft = Offset(cx - mid, cy - mid),
+        arcSize = Size(mid * 2f, mid * 2f),
+        ringStroke = Stroke(width = ring, cap = StrokeCap.Butt),
+        leaderStroke = Stroke(
+            width = with(density) { 1.4.dp.toPx() },
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        ),
+        arcs = arcs,
+        leaders = leaders,
+        labels = labels,
+    )
 }
 
 /** 自定义 Canvas 彩色环形图：卡片底色缝隙 + 径向折线引线外部标注（百分比或金额 + 类别名）。 */
 @Composable
 private fun DonutChart(
     breakdown: List<CategoryBreakdown>,
+    convertedAmounts: List<Double>,
     displayCurrency: String,
     showPercent: Boolean,
-    convert: (Double) -> Double,
     labelColor: Color,
 ) {
-    val labelArgb = labelColor.toArgb()
-    Canvas(modifier = Modifier.fillMaxWidth().height(230.dp)) {
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val outer = minOf(size.width * 0.17f, size.height * 0.32f)
-        val ring = outer * 0.38f
-        val mid = outer - ring / 2f
-        val gap = if (breakdown.size > 1) 3.2f else 0f
-        val total = breakdown.sumOf { it.amountCny }.takeIf { it > 0.0 } ?: 1.0
-        val paint = Paint().apply {
-            color = labelArgb
-            textSize = 11.dp.toPx()
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            isAntiAlias = true
-        }
-        data class LabelSpec(val side: Int, val desiredY: Float, val x: Float, val text: String, val color: Color)
-        val labelSpecs = mutableListOf<LabelSpec>()
-        var startAngle = -90f
-        breakdown.forEachIndexed { index, item ->
-            val color = ChartPalette[index % ChartPalette.size]
-            val fullSweep = (item.amountCny / total * 360.0).toFloat()
-            val sweep = (fullSweep - gap).coerceAtLeast(0.6f)
-            drawArc(
-                color = color,
-                startAngle = startAngle + gap / 2f,
-                sweepAngle = sweep,
-                useCenter = false,
-                topLeft = Offset(cx - mid, cy - mid),
-                size = Size(mid * 2f, mid * 2f),
-                style = Stroke(width = ring, cap = StrokeCap.Butt),
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(230.dp)) {
+        val widthPx = constraints.maxWidth.toFloat()
+        val heightPx = constraints.maxHeight.toFloat()
+        val geometry = remember(
+            breakdown, convertedAmounts, displayCurrency, showPercent, labelColor,
+            widthPx, heightPx, density,
+        ) {
+            buildDonutChartGeometry(
+                breakdown = breakdown,
+                convertedAmounts = convertedAmounts,
+                displayCurrency = displayCurrency,
+                showPercent = showPercent,
+                labelColor = labelColor,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                density = density,
             )
-            if (index < 7 && (item.share >= 0.035 || breakdown.size <= 5)) {
-                val midAngleDeg = startAngle + fullSweep / 2f
-                val rad = Math.toRadians(midAngleDeg.toDouble())
-                val dirX = cos(rad).toFloat()
-                val dirY = sin(rad).toFloat()
-                val side = if (dirX >= 0f) 1 else -1
-                val p0 = Offset(cx + dirX * (outer + 2.dp.toPx()), cy + dirY * (outer + 2.dp.toPx()))
-                val elbowRadius = outer + 22.dp.toPx()
-                val p1 = Offset(cx + dirX * elbowRadius + side * 6.dp.toPx(), cy + dirY * elbowRadius)
-                val labelX = cx + side * (outer + 45.dp.toPx())
-                val label = if (showPercent) {
-                    "${(item.share * 100.0).roundToInt()}% ${item.name}"
-                } else {
-                    "${formatTrimMoney(convert(item.amountCny), displayCurrency)} ${item.name}"
-                }
-                labelSpecs += LabelSpec(side, p1.y, labelX, label, color)
-                drawPath(
-                    Path().apply { moveTo(p0.x, p0.y); lineTo(p1.x, p1.y); lineTo(labelX, p1.y) },
-                    color = color,
-                    style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
-            }
-            startAngle += fullSweep
         }
-        val minGap = paint.textSize * 1.45f
-        val maxY = size.height - paint.textSize * 0.6f
-        listOf(-1, 1).forEach { side ->
-            val items = labelSpecs.filter { it.side == side }.sortedBy { it.desiredY }
-            var lastY = -Float.MAX_VALUE
-            items.forEach { spec ->
-                val y = maxOf(spec.desiredY, lastY + minGap)
-                lastY = y
-                paint.textAlign = if (side > 0) Paint.Align.LEFT else Paint.Align.RIGHT
-                paint.color = android.graphics.Color.rgb(spec.color.red * 255f, spec.color.green * 255f, spec.color.blue * 255f)
-                val clampedY = minOf(y, maxY)
-                drawContext.canvas.nativeCanvas.drawText(spec.text, spec.x, clampedY + paint.textSize * 0.35f, paint)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val g = geometry
+            val native = drawContext.canvas.nativeCanvas
+            var index = 0
+            while (index < g.arcs.size) {
+                val arc = g.arcs[index]
+                drawArc(
+                    color = arc.color,
+                    startAngle = arc.startAngle,
+                    sweepAngle = arc.sweepAngle,
+                    useCenter = false,
+                    topLeft = g.arcTopLeft,
+                    size = g.arcSize,
+                    style = g.ringStroke,
+                )
+                index++
+            }
+            index = 0
+            while (index < g.leaders.size) {
+                val leader = g.leaders[index]
+                drawPath(leader.path, color = leader.color, style = g.leaderStroke)
+                index++
+            }
+            index = 0
+            while (index < g.labels.size) {
+                val label = g.labels[index]
+                g.labelPaint.textAlign = if (label.side > 0) Paint.Align.LEFT else Paint.Align.RIGHT
+                g.labelPaint.color = label.colorArgb
+                native.drawText(label.text, label.x, label.baselineY, g.labelPaint)
+                index++
             }
         }
     }

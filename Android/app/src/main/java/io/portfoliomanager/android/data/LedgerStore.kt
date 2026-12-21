@@ -1,0 +1,35 @@
+package io.portfoliomanager.android.data
+
+import io.portfoliomanager.android.domain.Account
+import io.portfoliomanager.android.domain.Asset
+import io.portfoliomanager.android.domain.Category
+import io.portfoliomanager.android.domain.FxRate
+import io.portfoliomanager.android.domain.Holding
+import io.portfoliomanager.android.domain.LedgerTransaction
+import io.portfoliomanager.android.domain.Quote
+
+/** MainViewModel 所需的账本读写边界；生产实现为 LedgerRepository，JVM 单测可注入内存实现。 */
+interface LedgerStore {
+    fun close()
+    fun loadSnapshot(): AppSnapshot
+    fun setThemeId(themeId: String)
+    fun upsertAccount(account: Account): Long
+    fun softDeleteAccount(accountId: Long, deletedAt: Long = System.currentTimeMillis()): Int
+    fun upsertCategory(category: Category): Long
+    fun addOrUpdateTransaction(transaction: LedgerTransaction): Long
+    fun softDeleteTransaction(transactionId: Long, deletedAt: Long = System.currentTimeMillis()): Int
+    fun upsertSecurityHolding(asset: Asset, holding: Holding, quote: Quote? = null): Long
+    fun deleteSecurityHolding(assetKey: String): Int
+    fun upsertQuote(quote: Quote): Long
+    fun upsertFxRate(rate: FxRate): Long
+    fun exportBackupJson(): String
+    fun importBackupJson(
+        jsonText: String,
+        clearPortfolio: Boolean = false,
+        clearLedger: Boolean = false,
+    ): JsonImportReport
+    fun exportTransactionsCsv(): String
+    fun exportHoldingsCsv(): String
+    fun importCsvBytes(bytes: ByteArray, defaultAccountId: Long): CsvImportReport
+    fun importBudgetXlsxBytes(bytes: ByteArray, clearLedger: Boolean = false): XlsxImportReport
+}

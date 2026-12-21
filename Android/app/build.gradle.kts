@@ -1,7 +1,44 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use { input -> load(input) }
+    }
+}
+
+fun releaseSigningValue(envName: String, propertyName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty(propertyName)?.takeIf { it.isNotBlank() }
+
+val releaseKeystorePath = releaseSigningValue("PM_ANDROID_KEYSTORE_PATH", "releaseKeystorePath")
+val releaseKeystorePassword = releaseSigningValue("PM_ANDROID_KEYSTORE_PASSWORD", "releaseKeystorePassword")
+val releaseKeyAlias = releaseSigningValue("PM_ANDROID_KEY_ALIAS", "releaseKeyAlias")
+val releaseKeyPassword = releaseSigningValue("PM_ANDROID_KEY_PASSWORD", "releaseKeyPassword")
+val hasCustomReleaseSigning = listOf(
+    releaseKeystorePath,
+    releaseKeystorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).any { it != null }
+
+if (hasCustomReleaseSigning) {
+    val missing = buildList {
+        if (releaseKeystorePath == null) add("PM_ANDROID_KEYSTORE_PATH/releaseKeystorePath")
+        if (releaseKeystorePassword == null) add("PM_ANDROID_KEYSTORE_PASSWORD/releaseKeystorePassword")
+        if (releaseKeyAlias == null) add("PM_ANDROID_KEY_ALIAS/releaseKeyAlias")
+        if (releaseKeyPassword == null) add("PM_ANDROID_KEY_PASSWORD/releaseKeyPassword")
+    }
+    check(missing.isEmpty()) { "发布签名配置不完整，缺少：${missing.joinToString()}" }
+    check(rootProject.file(requireNotNull(releaseKeystorePath)).isFile) {
+        "发布签名 keystore 文件不存在，请检查 PM_ANDROID_KEYSTORE_PATH/releaseKeystorePath"
+    }
 }
 
 android {
@@ -12,13 +49,32 @@ android {
         applicationId = "io.portfoliomanager.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 80001
-        versionName = (project.findProperty("versionName") as String?) ?: "0.8-alpha.1"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 80002
+        versionName = (project.findProperty("versionName") as String?) ?: "0.8-alpha.2"
+    }
+
+    signingConfigs {
+        if (releaseKeystorePath != null) {
+            create("release") {
+                storeFile = rootProject.file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // 未提供正式签名时回退 debug 证书：Release 仍非 debuggable、R8 全开，并可覆盖升级。
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

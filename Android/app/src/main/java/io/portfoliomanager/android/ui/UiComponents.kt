@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,6 +58,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,13 +83,24 @@ fun SectionCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
+    val resolvedContainer = if (theme.isDark && containerColor == theme.surface) {
+        theme.surfaceElevated
+    } else {
+        containerColor
+    }
+    val border = if (theme.isDark) {
+        BorderStroke(1.dp, theme.hairline.copy(alpha = 0.78f))
+    } else {
+        BorderStroke(1.dp, theme.hairline)
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = containerColor,
+        color = resolvedContainer,
         contentColor = theme.inkPrimary,
         tonalElevation = 0.dp,
-        shadowElevation = 2.dp,
+        shadowElevation = 0.dp,
+        border = border,
     ) {
         Column(modifier = Modifier.padding(contentPadding)) {
             if (title != null) {
@@ -150,6 +166,7 @@ fun CircleIconButton(
     size: Dp = 38.dp,
     containerColor: Color = LocalLedgerTheme.current.barBg,
     contentColor: Color = LocalLedgerTheme.current.primary,
+    contentDescription: String? = null,
     content: @Composable () -> Unit,
 ) {
     Box(
@@ -157,7 +174,8 @@ fun CircleIconButton(
             .size(size)
             .clip(CircleShape)
             .background(containerColor)
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .semantics { if (contentDescription != null) this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -358,11 +376,16 @@ fun AppDialog(
     val theme = LocalLedgerTheme.current
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 24.dp),
             contentAlignment = Alignment.Center,
         ) {

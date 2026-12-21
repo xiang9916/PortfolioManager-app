@@ -5,6 +5,7 @@ import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -15,7 +16,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.portfoliomanager.android.domain.Account
@@ -155,8 +158,17 @@ fun resolveAccountGlyph(accountName: String?, type: AccountType): CategoryGlyph 
     }
 }
 
+private val DarkGlyphInk = Color(0xFF1F2336)
+
 /**
- * 卡片记账分类图标：彩色实心圆/圆角方底 + 纯白极简矢量轮廓。
+ * 按底色相对亮度选择更高对比度的笔画：高亮黄/橙/浅灰用深靛墨色，深蓝/深紫仍用白色。
+ * 阈值取自白色与深色笔画对比度相等点附近（相对亮度约 0.21）。
+ */
+fun categoryGlyphInk(background: Color): Color =
+    if (background.luminance() > 0.21f) DarkGlyphInk else Color.White
+
+/**
+ * 卡片记账分类图标：彩色实心圆/圆角方底 + 自动高对比度极简矢量轮廓。
  * @param accentColor 指定底色；为空时按 glyph 取默认品牌色（分类页传入 colorHex）。
  */
 @Composable
@@ -170,11 +182,26 @@ fun CategoryIcon(
     glyph: CategoryGlyph = resolveCategoryGlyph(iconKey, categoryName),
 ) {
     val background = accentColor ?: defaultAccentFor(glyph)
+    val foreground = categoryGlyphInk(background)
+    val textPaint = remember {
+        Paint().apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+    }
     Canvas(modifier = modifier.size(size)) {
         val s = this.size.minDimension
         val radius = CornerRadius(s * cornerFraction, s * cornerFraction)
         drawRoundRect(color = background, topLeft = Offset.Zero, size = Size(s, s), cornerRadius = radius)
-        drawCategoryGlyph(glyph, center = Offset(s / 2f, s / 2f), extent = s * 0.54f, color = Color.White, knockout = background)
+        drawCategoryGlyph(
+            glyph = glyph,
+            center = Offset(s / 2f, s / 2f),
+            extent = s * 0.54f,
+            color = foreground,
+            knockout = background,
+            textPaint = textPaint,
+        )
     }
 }
 
@@ -284,6 +311,7 @@ private fun DrawScope.drawCategoryGlyph(
     extent: Float,
     color: Color,
     knockout: Color,
+    textPaint: Paint,
 ) {
     val cx = center.x
     val cy = center.y
@@ -477,14 +505,10 @@ private fun DrawScope.drawCategoryGlyph(
             drawPath(check, knockout, style = Stroke(sw * 1.25f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         CategoryGlyph.ALIPAY -> {
-            val paint = Paint()
-            paint.color = android.graphics.Color.WHITE
-            paint.textAlign = Paint.Align.CENTER
-            paint.textSize = g * 0.92f
-            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            paint.isAntiAlias = true
-            val baseline = cy - (paint.descent() + paint.ascent()) / 2f
-            drawContext.canvas.nativeCanvas.drawText("支", cx, baseline, paint)
+            textPaint.color = color.toArgb()
+            textPaint.textSize = g * 0.92f
+            val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+            drawContext.canvas.nativeCanvas.drawText("支", cx, baseline, textPaint)
         }
         CategoryGlyph.CREDIT_CARD -> {
             drawRoundRect(color, topLeft = p(-0.46f, -0.30f), size = Size(0.92f * g, 0.60f * g),

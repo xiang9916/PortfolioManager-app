@@ -1,5 +1,6 @@
 package io.portfoliomanager.android
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,14 +20,18 @@ class ManifestSecurityTest {
     }
 
     @Test
-    fun manifestDeclaresZeroUsesPermissionElements() {
-        val text = manifest()
-        assertFalse("uses-permission is forbidden", Regex("""<uses-permission\b""").containsMatchIn(text))
-        assertFalse(
-            "uses-permission-sdk-* is forbidden",
-            Regex("""<uses-permission-sdk-\d+\b""").containsMatchIn(text),
+    fun manifestDeclaresOnlyExpectedStoragePermissions() {
+        val tags = Regex("""<uses-permission\b[^>]*>""", RegexOption.DOT_MATCHES_ALL)
+            .findAll(manifest())
+            .map { it.value.replace(Regex("""\s+"""), " ") }
+            .toList()
+        assertEquals("expected exactly two storage permissions", 2, tags.size)
+        val read = tags.single { it.contains("android.permission.READ_EXTERNAL_STORAGE") }
+        assertTrue("READ_EXTERNAL_STORAGE must be capped at API 32", read.contains("android:maxSdkVersion=\"32\""))
+        assertTrue(
+            "MANAGE_EXTERNAL_STORAGE must be declared",
+            tags.any { it.contains("android.permission.MANAGE_EXTERNAL_STORAGE") },
         )
-        assertFalse("android.permission declarations are forbidden", text.contains("android.permission."))
     }
 
     @Test
@@ -49,5 +54,38 @@ class ManifestSecurityTest {
         assertTrue(text.contains(".MainActivity"))
         assertTrue(text.contains("android.intent.action.MAIN"))
         assertTrue(text.contains("android.intent.category.LAUNCHER"))
+    }
+
+    @Test
+    fun manifestDisablesBackupAndUsesMipmapLauncherIcons() {
+        val text = manifest()
+        assertTrue(text.contains("android:allowBackup=\"false\""))
+        assertTrue(text.contains("android:icon=\"@mipmap/ic_launcher\""))
+        assertTrue(text.contains("android:roundIcon=\"@mipmap/ic_launcher_round\""))
+    }
+
+    @Test
+    fun manifestRegistersShareAndViewImportFilters() {
+        val text = manifest()
+        assertTrue(text.contains("android:launchMode=\"singleTop\""))
+        assertTrue(text.contains("android.intent.action.VIEW"))
+        assertTrue(text.contains("android.intent.action.SEND"))
+        assertTrue(text.contains("android.intent.category.DEFAULT"))
+        assertTrue(text.contains("android.intent.category.BROWSABLE"))
+        assertTrue(text.contains("android:scheme=\"content\""))
+        assertTrue(text.contains("android:scheme=\"file\""))
+        val mimeTypes = listOf(
+            "application/json",
+            "text/csv",
+            "text/comma-separated-values",
+            "text/plain",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-excel",
+            "application/octet-stream",
+            "*/*",
+        )
+        for (mime in mimeTypes) {
+            assertTrue("missing mime type $mime", text.contains("android:mimeType=\"$mime\""))
+        }
     }
 }

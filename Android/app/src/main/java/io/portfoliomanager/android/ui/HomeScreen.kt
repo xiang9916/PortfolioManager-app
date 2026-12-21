@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -72,6 +74,8 @@ fun HomeScreen(
     val incomeTotals = remember(state.homeCategoryTotals) {
         state.homeCategoryTotals.filter { it.category.txType == TxType.INCOME }.sortedWith(compareBy({ it.category.sortOrder }, { it.category.id }))
     }
+    val expenseRows = remember(expenseTotals) { expenseTotals.chunked(3) }
+    val incomeRows = remember(incomeTotals) { incomeTotals.chunked(3) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(theme.pageBg),
@@ -149,47 +153,45 @@ fun HomeScreen(
             )
         }
 
-        item(key = "expense-section") {
-            CategorySection(
-                title = "支出",
-                amountText = state.displayMoney(state.homeExpenseTotalCny),
-                amountColor = theme.expense,
-                expanded = expenseExpanded,
-                totals = expenseTotals,
-                formatAmount = { state.displayPlainMoney(it) },
-                onToggle = { expenseExpanded = !expenseExpanded },
-                onClick = { total ->
-                    onOpenEntry(
-                        CalculatorEntryRequest(
-                            presetType = TxType.EXPENSE,
-                            presetCategoryId = total.category.id,
-                            presetDate = state.homeAnchorDate,
-                        ),
-                    )
-                },
-            )
-        }
+        categorySection(
+            keyPrefix = "expense",
+            title = "支出",
+            amountText = state.displayMoney(state.homeExpenseTotalCny),
+            amountColor = theme.expense,
+            expanded = expenseExpanded,
+            rows = expenseRows,
+            formatAmount = { state.displayPlainMoney(it) },
+            onToggle = { expenseExpanded = !expenseExpanded },
+            onClick = { total ->
+                onOpenEntry(
+                    CalculatorEntryRequest(
+                        presetType = TxType.EXPENSE,
+                        presetCategoryId = total.category.id,
+                        presetDate = state.homeAnchorDate,
+                    ),
+                )
+            },
+        )
 
-        item(key = "income-section") {
-            CategorySection(
-                title = "收入",
-                amountText = state.displayMoney(state.homeIncomeTotalCny),
-                amountColor = theme.income,
-                expanded = incomeExpanded,
-                totals = incomeTotals,
-                formatAmount = { state.displayPlainMoney(it) },
-                onToggle = { incomeExpanded = !incomeExpanded },
-                onClick = { total ->
-                    onOpenEntry(
-                        CalculatorEntryRequest(
-                            presetType = TxType.INCOME,
-                            presetCategoryId = total.category.id,
-                            presetDate = state.homeAnchorDate,
-                        ),
-                    )
-                },
-            )
-        }
+        categorySection(
+            keyPrefix = "income",
+            title = "收入",
+            amountText = state.displayMoney(state.homeIncomeTotalCny),
+            amountColor = theme.income,
+            expanded = incomeExpanded,
+            rows = incomeRows,
+            formatAmount = { state.displayPlainMoney(it) },
+            onToggle = { incomeExpanded = !incomeExpanded },
+            onClick = { total ->
+                onOpenEntry(
+                    CalculatorEntryRequest(
+                        presetType = TxType.INCOME,
+                        presetCategoryId = total.category.id,
+                        presetDate = state.homeAnchorDate,
+                    ),
+                )
+            },
+        )
 
         if (expenseTotals.isEmpty() && incomeTotals.isEmpty()) {
             item(key = "home-empty") {
@@ -260,76 +262,108 @@ private fun SummaryColumn(label: String, value: String, valueColor: Color, modif
     }
 }
 
-@Composable
-private fun CategorySection(
+private fun LazyListScope.categorySection(
+    keyPrefix: String,
     title: String,
     amountText: String,
     amountColor: Color,
     expanded: Boolean,
-    totals: List<CategoryPeriodTotal>,
+    rows: List<List<CategoryPeriodTotal>>,
     formatAmount: (Double) -> String,
     onToggle: () -> Unit,
     onClick: (CategoryPeriodTotal) -> Unit,
 ) {
-    val theme = LocalLedgerTheme.current
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .combinedClickable(onClick = onToggle)
-                .padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "$title $amountText",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = theme.inkPrimary,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(amountColor),
-            )
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                imageVector = Icons.Filled.KeyboardArrowDown,
-                contentDescription = if (expanded) "折叠" else "展开",
-                tint = theme.textMuted,
-                modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f),
-            )
-        }
-        if (expanded) {
-            if (totals.isEmpty()) {
+    item(key = "$keyPrefix-section-header") {
+        CategorySectionHeader(
+            title = title,
+            amountText = amountText,
+            amountColor = amountColor,
+            expanded = expanded,
+            onToggle = onToggle,
+        )
+    }
+    if (expanded) {
+        if (rows.isEmpty()) {
+            item(key = "$keyPrefix-section-empty") {
                 EmptyHint("暂无${title}分类", modifier = Modifier.padding(horizontal = 16.dp))
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    totals.chunked(3).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            rowItems.forEach { total ->
-                                MacaronCategoryCard(
-                                    total = total,
-                                    displayAmount = formatAmount(total.amountCny),
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { onClick(total) },
-                                )
-                            }
-                            repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                }
+            }
+        } else {
+            items(
+                items = rows,
+                key = { rowItems -> "$keyPrefix-row-${rowItems.first().category.id}" },
+                contentType = { "$keyPrefix-category-row" },
+            ) { rowItems ->
+                CategoryCardRow(
+                    rowItems = rowItems,
+                    formatAmount = formatAmount,
+                    onClick = onClick,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun CategorySectionHeader(
+    title: String,
+    amountText: String,
+    amountColor: Color,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .combinedClickable(onClick = onToggle)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "$title $amountText",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = theme.inkPrimary,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(amountColor),
+        )
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Filled.KeyboardArrowDown,
+            contentDescription = if (expanded) "折叠" else "展开",
+            tint = theme.textMuted,
+            modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f),
+        )
+    }
+}
+
+@Composable
+private fun CategoryCardRow(
+    rowItems: List<CategoryPeriodTotal>,
+    formatAmount: (Double) -> String,
+    onClick: (CategoryPeriodTotal) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        rowItems.forEach { total ->
+            MacaronCategoryCard(
+                total = total,
+                displayAmount = formatAmount(total.amountCny),
+                modifier = Modifier.weight(1f),
+                onClick = { onClick(total) },
+            )
+        }
+        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
     }
 }
 

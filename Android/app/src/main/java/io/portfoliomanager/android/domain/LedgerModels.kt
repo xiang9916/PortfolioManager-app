@@ -1,11 +1,14 @@
 package io.portfoliomanager.android.domain
 
+import androidx.compose.runtime.Immutable
+
 /** 卡片账本账目类型。 */
 enum class AccountType {
     CASH, DEBIT, CREDIT, EWALLET, BROKERAGE
 }
 
 /** 账本账户；uuid 供增量同步，deletedAt 为软删除时间戳。 */
+@Immutable
 data class Account(
     val id: Long,
     val uuid: String,
@@ -31,6 +34,7 @@ enum class TxType {
 }
 
 /** 收支分类；预设分类与用户分类共用同一结构。 */
+@Immutable
 data class Category(
     val id: Long,
     val uuid: String,
@@ -47,6 +51,7 @@ data class Category(
 )
 
 /** 一笔账本交易；转账由 accountId -> toAccountId 表达，可带跨币种到账金额。 */
+@Immutable
 data class LedgerTransaction(
     val id: Long,
     val uuid: String,
@@ -70,6 +75,7 @@ data class LedgerTransaction(
 )
 
 /** 增量同步元数据。 */
+@Immutable
 data class SyncMeta(
     val deviceId: String,
     val lastSyncAt: Long? = null,

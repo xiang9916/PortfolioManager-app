@@ -2,14 +2,20 @@
 
 package io.portfoliomanager.android.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,11 +23,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,14 +57,24 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.portfoliomanager.android.data.CsvImportReport
+import io.portfoliomanager.android.data.ImportFileKind
+import io.portfoliomanager.android.data.IncomingImportFile
 import io.portfoliomanager.android.data.XlsxImportReport
+import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
+import java.util.Locale
 
 /** SAF 文件动作：由 MainActivity 注入真实实现；默认空实现便于预览/测试。 */
 class SafActions(
@@ -60,6 +84,9 @@ class SafActions(
     val importBackupJson: (clearPortfolio: Boolean, clearLedger: Boolean) -> Unit = { _, _ -> },
     val importTransactionsCsv: (defaultAccountId: Long, onReport: (CsvImportReport) -> Unit) -> Unit = { _, _ -> },
     val importBudgetXlsx: (clearLedger: Boolean, onReport: (XlsxImportReport) -> Unit) -> Unit = { _, _ -> },
+    val hasFileAccessPermission: Boolean = false,
+    val requestFileAccessPermission: () -> Unit = {},
+    val openWithSystemPicker: () -> Unit = {},
 )
 
 private data class NavTab(val label: String)
@@ -76,17 +103,21 @@ private val NAV_TABS = listOf(
 fun AppNavigation(
     viewModel: MainViewModel,
     safActions: SafActions = SafActions(),
+    incomingImportFile: IncomingImportFile? = null,
+    onIncomingImportConsumed: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsState()
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     var calculatorRequest by remember { mutableStateOf<CalculatorEntryRequest?>(null) }
+    var csvReport by remember { mutableStateOf<CsvImportReport?>(null) }
+    var xlsxReport by remember { mutableStateOf<XlsxImportReport?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     selectedTab = selectedTab.coerceIn(0, NAV_TABS.lastIndex)
 
     LaunchedEffect(state.snackbarMessage) {
         val message = state.snackbarMessage
         if (message != null) {
-            snackbarHostState.showSnackbar(message)
+            snackbarHostState.showSnackbar(LedgerSnackbarVisuals(message = message))
             viewModel.clearMessage()
         }
     }
@@ -94,9 +125,12 @@ fun AppNavigation(
         val error = state.errorMessage
         if (error != null) {
             snackbarHostState.showSnackbar(
-                message = error,
-                withDismissAction = true,
-                duration = SnackbarDuration.Long,
+                LedgerSnackbarVisuals(
+                    message = error,
+                    isError = true,
+                    withDismissAction = true,
+                    duration = SnackbarDuration.Long,
+                ),
             )
             viewModel.clearError()
         }
@@ -165,7 +199,8 @@ fun AppNavigation(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 74.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 84.dp),
+            snackbar = { data -> LedgerSnackbar(data) },
         )
     }
 
@@ -183,9 +218,156 @@ fun AppNavigation(
             },
         )
     }
+
+    incomingImportFile?.let { file ->
+        IncomingImportConfirmDialog(
+            file = file,
+            accounts = state.allActiveAccounts,
+            onDismiss = onIncomingImportConsumed,
+            onConfirmJson = { clearPortfolio, clearLedger ->
+                onIncomingImportConsumed()
+                viewModel.importBackupJson(
+                    jsonText = file.bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF"),
+                    clearPortfolio = clearPortfolio,
+                    clearLedger = clearLedger,
+                )
+            },
+            onConfirmCsv = { accountId ->
+                onIncomingImportConsumed()
+                viewModel.importCsvBytes(file.bytes, accountId) { result ->
+                    result.onSuccess { report -> csvReport = report }
+                }
+            },
+            onConfirmXlsx = { clearLedger ->
+                onIncomingImportConsumed()
+                viewModel.importBudgetXlsxBytes(file.bytes, clearLedger = clearLedger) { result ->
+                    result.onSuccess { report -> xlsxReport = report }
+                }
+            },
+        )
+    }
+    csvReport?.let { report ->
+        CsvImportReportDialog(report = report, onDismiss = { csvReport = null })
+    }
+    xlsxReport?.let { report ->
+        XlsxImportReportDialog(report = report, onDismiss = { xlsxReport = null })
+    }
 }
 
-/** 洁白底栏 + 顶部细分隔线；选中态暖黄圆角底 + 靛紫图标 + 深色粗体标签，未选中柔和灰。 */
+/** 顶层「收到外部文件 · 确认导入」弹窗：文件名、大小、自动类型 + 手动切换 + 内联导入选项。 */
+@Composable
+private fun IncomingImportConfirmDialog(
+    file: IncomingImportFile,
+    accounts: List<Account>,
+    onDismiss: () -> Unit,
+    onConfirmJson: (clearPortfolio: Boolean, clearLedger: Boolean) -> Unit,
+    onConfirmCsv: (accountId: Long) -> Unit,
+    onConfirmXlsx: (clearLedger: Boolean) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    var selectedKind by remember(file) { mutableStateOf(file.detectedKind) }
+    var clearPortfolio by remember(file) { mutableStateOf(false) }
+    var clearLedgerJson by remember(file) { mutableStateOf(false) }
+    var clearLedgerXlsx by remember(file) { mutableStateOf(false) }
+    var csvAccountId by remember(file, accounts) {
+        mutableStateOf(accounts.firstOrNull { !it.archived }?.id ?: accounts.firstOrNull()?.id)
+    }
+    val csvAccount = accounts.firstOrNull { it.id == csvAccountId }
+    val confirmEnabled = when (selectedKind) {
+        null -> false
+        ImportFileKind.CSV_LEDGER -> csvAccount != null
+        ImportFileKind.JSON_BACKUP, ImportFileKind.BUDGET_XLSX -> true
+    }
+    AppDialog(
+        title = "收到外部文件 · 确认导入",
+        subtitle = "文件已读入本机内存，请确认类型与导入方式后写入本地账本。",
+        onDismiss = onDismiss,
+        confirmText = "确认导入",
+        confirmEnabled = confirmEnabled,
+        onConfirm = {
+            when (selectedKind) {
+                ImportFileKind.JSON_BACKUP -> onConfirmJson(clearPortfolio, clearLedgerJson)
+                ImportFileKind.CSV_LEDGER -> csvAccount?.let { onConfirmCsv(it.id) }
+                ImportFileKind.BUDGET_XLSX -> onConfirmXlsx(clearLedgerXlsx)
+                null -> Unit
+            }
+        },
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = theme.barBg,
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Text(
+                    text = file.fileName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = theme.inkPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "文件大小：${formatIncomingFileSize(file.bytes.size)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.textMuted,
+                )
+            }
+        }
+        val detected = file.detectedKind
+        InfoBanner(
+            text = if (detected != null) {
+                "自动识别类型：${importKindLabel(detected)}"
+            } else {
+                "未能自动识别文件类型，请在下方手动选择「Budget.xlsx / PortfolioManager JSON / 账单 CSV」。"
+            },
+            color = if (detected != null) theme.primary else theme.warning,
+        )
+        PickerField(
+            label = "文件类型（可手动切换）",
+            options = ImportFileKind.entries,
+            selected = selectedKind,
+            optionLabel = { importKindLabel(it) },
+            onSelect = { selectedKind = it },
+            placeholder = "请选择文件类型",
+        )
+        when (selectedKind) {
+            ImportFileKind.JSON_BACKUP -> JsonImportOptions(
+                clearPortfolio = clearPortfolio,
+                clearLedger = clearLedgerJson,
+                onChange = { portfolio, ledger ->
+                    clearPortfolio = portfolio
+                    clearLedgerJson = ledger
+                },
+            )
+            ImportFileKind.BUDGET_XLSX -> BudgetXlsxImportOptions(
+                clearLedger = clearLedgerXlsx,
+                onClearLedgerChange = { clearLedgerXlsx = it },
+            )
+            ImportFileKind.CSV_LEDGER -> CsvImportAccountOptions(
+                accounts = accounts,
+                selectedId = csvAccountId,
+                onSelect = { csvAccountId = it },
+            )
+            null -> Unit
+        }
+    }
+}
+
+private fun importKindLabel(kind: ImportFileKind): String = when (kind) {
+    ImportFileKind.BUDGET_XLSX -> "Budget.xlsx"
+    ImportFileKind.JSON_BACKUP -> "PortfolioManager JSON"
+    ImportFileKind.CSV_LEDGER -> "账单 CSV"
+}
+
+private fun formatIncomingFileSize(size: Int): String = when {
+    size < 1024 -> "${size} B"
+    size < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", size / 1024.0)
+    else -> String.format(Locale.US, "%.1f MB", size / (1024.0 * 1024.0))
+}
+
+/** 现代底栏：52×30dp 药丸选中指示器 + 柔和颜色过渡 + 恢复水波纹与 Tab 无障碍语义。 */
 @Composable
 private fun LedgerBottomBar(selectedIndex: Int, onSelect: (Int) -> Unit) {
     val theme = LocalLedgerTheme.current
@@ -193,26 +375,39 @@ private fun LedgerBottomBar(selectedIndex: Int, onSelect: (Int) -> Unit) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
             Row(
-                modifier = Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 6.dp),
+                modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 NAV_TABS.forEachIndexed { index, tab ->
-                    val selected = index == selectedIndex
-                    val tint = if (selected) theme.accentInk else theme.textMuted
+                    val isSelected = index == selectedIndex
+                    val tint = if (isSelected) theme.accentInk else theme.textMuted
+                    val indicatorColor by animateColorAsState(
+                        targetValue = if (isSelected) theme.accent else Color.Transparent,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "bottom_tab_indicator",
+                    )
                     val interaction = remember { MutableInteractionSource() }
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxSize()
-                            .clickable(interactionSource = interaction, indication = null) { onSelect(index) },
+                            .fillMaxHeight()
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = LocalIndication.current,
+                            ) { onSelect(index) }
+                            .semantics {
+                                role = Role.Tab
+                                contentDescription = tab.label
+                                this.selected = isSelected
+                            },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (selected) theme.accent else Color.Transparent),
+                                .size(width = 52.dp, height = 30.dp)
+                                .clip(CircleShape)
+                                .background(indicatorColor),
                             contentAlignment = Alignment.Center,
                         ) {
                             when (index) {
@@ -222,13 +417,87 @@ private fun LedgerBottomBar(selectedIndex: Int, onSelect: (Int) -> Unit) {
                                 else -> GearTabGlyph(tint)
                             }
                         }
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             text = tab.label,
-                            fontSize = 10.sp,
-                            lineHeight = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) theme.inkPrimary else theme.textMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) theme.inkPrimary else theme.textMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class LedgerSnackbarVisuals(
+    override val message: String,
+    val isError: Boolean = false,
+    override val actionLabel: String? = null,
+    override val withDismissAction: Boolean = false,
+    override val duration: SnackbarDuration =
+        if (isError) SnackbarDuration.Long else SnackbarDuration.Short,
+) : SnackbarVisuals
+
+/** 16dp 圆角浮层 Snackbar：匹配主题表面，错误态带珊瑚红强调条与关闭按钮。 */
+@Composable
+private fun LedgerSnackbar(data: SnackbarData) {
+    val theme = LocalLedgerTheme.current
+    val visuals = data.visuals as? LedgerSnackbarVisuals
+    val isError = visuals?.isError ?: data.visuals.withDismissAction
+    val accent = if (isError) Color(0xFFFF7E86) else theme.primary
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = theme.surfaceElevated,
+        contentColor = theme.inkPrimary,
+        tonalElevation = 0.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, theme.hairline.copy(alpha = 0.9f)),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .background(accent),
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(
+                        start = 14.dp,
+                        end = if (isError) 4.dp else 14.dp,
+                        top = 12.dp,
+                        bottom = 12.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = data.visuals.message,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = theme.inkPrimary,
+                    lineHeight = 20.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (isError) {
+                    IconButton(
+                        onClick = { data.dismiss() },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "关闭提示",
+                            tint = theme.textMuted,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }

@@ -51,4 +51,13 @@ cd "${ANDROID_ROOT}"
 if [[ "$#" -gt 0 ]]; then
   exec ./gradlew "$@"
 fi
-exec ./gradlew testDebugUnitTest compileDebugKotlin assembleDebug
+
+./gradlew testDebugUnitTest assembleRelease
+APK_PATH="${ANDROID_ROOT}/app/build/outputs/apk/release/app-release.apk"
+if [[ ! -f "${APK_PATH}" ]]; then
+  echo "Release APK not found: ${APK_PATH}" >&2
+  exit 1
+fi
+APK_BYTES="$(wc -c < "${APK_PATH}" | tr -d ' ')"
+APK_SIZE="$(du -h "${APK_PATH}" | awk '{print $1}')"
+printf 'Release APK: %s\nSize: %s (%s bytes)\n' "${APK_PATH}" "${APK_SIZE}" "${APK_BYTES}"

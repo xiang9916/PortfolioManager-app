@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import androidx.compose.runtime.Immutable
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.AccountType
 import io.portfoliomanager.android.domain.Asset
@@ -29,6 +30,7 @@ import io.portfoliomanager.android.domain.ValuationEngine
 import java.util.Locale
 import java.util.UUID
 
+@Immutable
 data class AppSnapshot(
     val accounts: List<Account>,
     val categories: List<Category>,
@@ -69,15 +71,45 @@ data class XlsxImportReport(
     val warnings: List<String>,
 )
 
-class LedgerRepository(private val helper: LedgerDatabaseHelper) {
+/** CSV 等价去重键：字段口径与历史 SQL 的 IFNULL 归一化逐项一致。 */
+private data class CsvTransactionMatchKey(
+    val txType: TxType,
+    val accountId: Long,
+    val date: String,
+    val timestampMillis: Long,
+    val amount: Double,
+    val currency: String,
+    val toAccountId: Long,
+    val categoryId: Long,
+    val note: String,
+    val linkedAssetKey: String,
+    val subcategory: String,
+)
+
+private fun LedgerTransaction.csvMatchKey(): CsvTransactionMatchKey = CsvTransactionMatchKey(
+    txType = txType,
+    accountId = accountId,
+    date = date,
+    timestampMillis = timestampMillis,
+    amount = amount,
+    currency = currency,
+    toAccountId = toAccountId ?: -1L,
+    categoryId = categoryId ?: -1L,
+    note = note,
+    linkedAssetKey = linkedAssetKey ?: "",
+    subcategory = subcategory ?: "",
+)
+
+class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
     constructor(context: Context) : this(LedgerDatabaseHelper(context))
 
-    fun close() {
+    @Synchronized
+    override fun close() {
         helper.close()
     }
 
     @Synchronized
-    fun loadSnapshot(): AppSnapshot {
+    override fun loadSnapshot(): AppSnapshot {
         val db = helper.readableDatabase
         val syncMeta = readSyncMeta(db)
         return AppSnapshot(
@@ -94,7 +126,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
 
     /** 持久化当前外观主题 id（sync_meta.theme_id）。 */
     @Synchronized
-    fun setThemeId(themeId: String) {
+    override fun setThemeId(themeId: String) {
         val db = helper.writableDatabase
         val values = ContentValues().apply {
             put("key", "theme_id")
@@ -104,7 +136,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun upsertAccount(account: Account): Long {
+    override fun upsertAccount(account: Account): Long {
         val db = helper.writableDatabase
         val existingByUuid = findIdBy(db, "ledger_accounts", "uuid", account.uuid)
         val existingById = if (account.id > 0) findIdBy(db, "ledger_accounts", "id", account.id) else null
@@ -126,7 +158,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun softDeleteAccount(accountId: Long, deletedAt: Long = System.currentTimeMillis()): Int {
+    override fun softDeleteAccount(accountId: Long, deletedAt: Long): Int {
         val values = ContentValues().apply {
             put("deleted_at", deletedAt)
             put("updated_at", deletedAt)
@@ -137,7 +169,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun upsertCategory(category: Category): Long {
+    override fun upsertCategory(category: Category): Long {
         val db = helper.writableDatabase
         val existingByUuid = findIdBy(db, "ledger_categories", "uuid", category.uuid)
         val existingById = if (category.id > 0) findIdBy(db, "ledger_categories", "id", category.id) else null
@@ -159,7 +191,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun addOrUpdateTransaction(transaction: LedgerTransaction): Long {
+    override fun addOrUpdateTransaction(transaction: LedgerTransaction): Long {
         val db = helper.writableDatabase
         val existingByUuid = findIdBy(db, "ledger_transactions", "uuid", transaction.uuid)
         val existingById = if (transaction.id > 0) findIdBy(db, "ledger_transactions", "id", transaction.id) else null
@@ -181,7 +213,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun softDeleteTransaction(transactionId: Long, deletedAt: Long = System.currentTimeMillis()): Int {
+    override fun softDeleteTransaction(transactionId: Long, deletedAt: Long): Int {
         val values = ContentValues().apply {
             put("deleted_at", deletedAt)
             put("updated_at", deletedAt)
@@ -192,7 +224,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun upsertSecurityHolding(asset: Asset, holding: Holding, quote: Quote? = null): Long {
+    override fun upsertSecurityHolding(asset: Asset, holding: Holding, quote: Quote?): Long {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
@@ -208,7 +240,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun deleteSecurityHolding(assetKey: String): Int {
+    override fun deleteSecurityHolding(assetKey: String): Int {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
@@ -226,7 +258,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun upsertQuote(quote: Quote): Long {
+    override fun upsertQuote(quote: Quote): Long {
         val db = helper.writableDatabase
         val rowId = db.insertWithOnConflict("quotes", null, quoteValues(quote), SQLiteDatabase.CONFLICT_REPLACE)
         if (rowId == -1L) throw IllegalStateException("Unable to upsert quote for ${quote.symbol}")
@@ -234,7 +266,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun upsertFxRate(rate: FxRate): Long {
+    override fun upsertFxRate(rate: FxRate): Long {
         val currency = rate.currency.trim().uppercase(Locale.ROOT)
         require(currency.isNotEmpty()) { "FX currency must not be blank" }
         val values = ContentValues().apply {
@@ -250,7 +282,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun exportBackupJson(): String {
+    override fun exportBackupJson(): String {
         val db = helper.readableDatabase
         val bundle = PortfolioBackupBundle(
             schemaVersion = PortfolioBackupCodec.SCHEMA_VERSION,
@@ -275,10 +307,10 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun importBackupJson(
+    override fun importBackupJson(
         jsonText: String,
-        clearPortfolio: Boolean = false,
-        clearLedger: Boolean = false,
+        clearPortfolio: Boolean,
+        clearLedger: Boolean,
     ): JsonImportReport {
         // Parse and validate the complete document before opening the write transaction.
         val bundle = PortfolioBackupCodec.decode(jsonText)
@@ -298,7 +330,12 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
             if (clearPortfolio) clearPortfolioTables(db)
             if (clearLedger) clearLedgerTables(db)
 
-            for (asset in assets) upsertAssetRow(db, normalizeAsset(asset))
+            for (asset in assets) {
+                // 批量备份导入不消费资产 rowId，直接 upsert，省去逐条回查。
+                db.insertWithOnConflict(
+                    "assets", null, assetValues(normalizeAsset(asset)), SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
             for (holding in holdings) upsertHoldingRow(db, holding)
             for (snapshot in snapshots) upsertSnapshotRow(db, snapshot)
             for (period in incomePeriods) upsertIncomePeriodRow(db, period)
@@ -332,7 +369,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun exportTransactionsCsv(): String {
+    override fun exportTransactionsCsv(): String {
         val db = helper.readableDatabase
         val accounts = readAccounts(db).associateBy { it.id }
         val categories = readCategories(db).associateBy { it.id }
@@ -341,11 +378,12 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun exportHoldingsCsv(): String {
+    override fun exportHoldingsCsv(): String {
         val db = helper.readableDatabase
         val assets = readAssets(db)
         val assetsByKey = assets.associateBy { it.key }
         val holdings = readHoldings(db)
+        val holdingsByKey = holdings.associateBy { it.assetKey }
         val quotes = readQuotes(db).associateBy { it.symbol }
         val fxRates = ValuationEngine.fxRateMap(readFxRates(db))
         val valuation = ValuationEngine.valueSecurities(holdings, assets, quotes, fxRates)
@@ -362,7 +400,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
                 unrealizedPnlCny = position.unrealizedPnlCny,
                 quotePrice = position.quotePrice,
                 quoteDate = position.quoteDate,
-                asOfDate = holdings.firstOrNull { it.assetKey == position.assetKey }?.asOfDate ?: "",
+                asOfDate = holdingsByKey[position.assetKey]?.asOfDate ?: "",
                 costCny = position.costCny,
                 name = position.name,
                 market = position.market,
@@ -373,7 +411,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun importCsvBytes(bytes: ByteArray, defaultAccountId: Long): CsvImportReport {
+    override fun importCsvBytes(bytes: ByteArray, defaultAccountId: Long): CsvImportReport {
         val text = decodeCsvBytes(bytes)
         val preview = parseTransactionsCsv(text)
         val warnings = preview.warnings.toMutableList()
@@ -389,7 +427,30 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
                 if (key.isNotEmpty() && !accountsByName.containsKey(key)) accountsByName[key] = account
             }
             val defaultAccount = activeAccounts.firstOrNull { it.id == defaultAccountId }
-            val activeCategories = readCategories(db).filter { it.deletedAt == null }.toMutableList()
+            val activeCategories = readCategories(db).filter { it.deletedAt == null }
+            val categoryIdsByKey = HashMap<Pair<TxType, String>, Long>()
+            val nextCategorySortOrder = HashMap<TxType, Int>()
+            for (category in activeCategories) {
+                categoryIdsByKey.putIfAbsent(
+                    category.txType to category.name.trim().lowercase(Locale.ROOT),
+                    category.id,
+                )
+                val candidateSortOrder = category.sortOrder + 1
+                val currentSortOrder = nextCategorySortOrder[category.txType]
+                nextCategorySortOrder[category.txType] = if (currentSortOrder == null) {
+                    candidateSortOrder
+                } else {
+                    maxOf(currentSortOrder, candidateSortOrder)
+                }
+            }
+            // 一次预载 UUID 与等价匹配集合，替代逐行 SQL 查询。
+            val existingTransactions = readTransactions(db)
+            val existingUuids = HashSet<String>(existingTransactions.size)
+            val activeMatchKeys = HashSet<CsvTransactionMatchKey>(existingTransactions.size)
+            for (tx in existingTransactions) {
+                existingUuids += tx.uuid
+                if (tx.deletedAt == null) activeMatchKeys += tx.csvMatchKey()
+            }
             var importedCount = 0
             var duplicateSkipped = 0
             var invalidSkipped = preview.skippedCount
@@ -397,12 +458,9 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
             fun categoryIdFor(parsed: ParsedCsvTransaction): Long? {
                 val name = parsed.categoryName.trim()
                 if (name.isEmpty() || parsed.txType == TxType.TRANSFER) return null
-                val existing = activeCategories.firstOrNull {
-                    it.name.trim().equals(name, ignoreCase = true) && it.txType == parsed.txType
-                }
-                if (existing != null) return existing.id
-                val sortOrder = (activeCategories.filter { it.txType == parsed.txType }
-                    .maxOfOrNull { it.sortOrder } ?: -1) + 1
+                val lookupKey = parsed.txType to name.lowercase(Locale.ROOT)
+                categoryIdsByKey[lookupKey]?.let { return it }
+                val sortOrder = nextCategorySortOrder[parsed.txType] ?: 0
                 val fresh = Category(
                     id = 0,
                     uuid = UUID.randomUUID().toString(),
@@ -416,7 +474,8 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
                     deletedAt = null,
                 )
                 val id = db.insertOrThrow("ledger_categories", null, categoryValues(fresh))
-                activeCategories += fresh.copy(id = id)
+                categoryIdsByKey[lookupKey] = id
+                nextCategorySortOrder[parsed.txType] = sortOrder + 1
                 return id
             }
 
@@ -446,20 +505,32 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
                     }
                 }
                 val categoryId = categoryIdFor(parsed)
-
                 val incomingUuid = parsed.uuid?.trim()?.takeIf { it.isNotEmpty() }
+                val currency = parsed.currency.trim().ifEmpty { "CNY" }
+                val matchKey = CsvTransactionMatchKey(
+                    txType = parsed.txType,
+                    accountId = account.id,
+                    date = parsed.date,
+                    timestampMillis = parsed.timestampMillis,
+                    amount = parsed.amount,
+                    currency = currency,
+                    toAccountId = toAccountId ?: -1L,
+                    categoryId = categoryId ?: -1L,
+                    note = parsed.note,
+                    linkedAssetKey = parsed.linkedAssetKey ?: "",
+                    subcategory = parsed.subcategory ?: "",
+                )
                 if (incomingUuid != null) {
-                    if (findIdBy(db, "ledger_transactions", "uuid", incomingUuid) != null) {
+                    if (!existingUuids.add(incomingUuid)) {
                         duplicateSkipped++
                         continue
                     }
-                } else if (hasEquivalentTransaction(db, parsed, account.id, toAccountId, categoryId)) {
+                } else if (matchKey in activeMatchKeys) {
                     duplicateSkipped++
                     continue
                 }
 
                 val uuid = incomingUuid ?: UUID.randomUUID().toString()
-                val currency = parsed.currency.trim().ifEmpty { "CNY" }
                 val tx = LedgerTransaction(
                     id = 0,
                     uuid = uuid,
@@ -481,6 +552,8 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
                     subcategory = parsed.subcategory,
                 )
                 db.insertOrThrow("ledger_transactions", null, transactionValues(tx))
+                existingUuids += uuid
+                activeMatchKeys += matchKey
                 importedCount++
             }
             db.setTransactionSuccessful()
@@ -495,7 +568,6 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
             db.endTransaction()
         }
     }
-
     private fun clearPortfolioTables(db: SQLiteDatabase) {
         for (table in listOf(
             "holdings", "quotes", "dividends", "dividend_fetch_meta", "snapshots",
@@ -512,7 +584,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
     }
 
     @Synchronized
-    fun importBudgetXlsxBytes(bytes: ByteArray, clearLedger: Boolean = false): XlsxImportReport {
+    override fun importBudgetXlsxBytes(bytes: ByteArray, clearLedger: Boolean): XlsxImportReport {
         // Parse and validate the complete workbook before opening the write transaction.
         val parsed = BudgetXlsxCodec.parse(bytes)
         val db = helper.writableDatabase
@@ -520,9 +592,11 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
         try {
             if (clearLedger) clearLedgerTables(db)
             val now = System.currentTimeMillis()
+            // 事务内一次预载 UUID -> 行，替代逐账户/逐分类/逐流水查询。
+            val localAccountsByUuid = readAccounts(db).associateBy { it.uuid }.toMutableMap()
             val accountIdByUuid = HashMap<String, Long>()
             for (account in parsed.accounts) {
-                val existing = findLocalByUuid(db, "ledger_accounts", account.uuid)
+                val existing = localAccountsByUuid[account.uuid]
                 val id = if (existing == null) {
                     db.insertOrThrow("ledger_accounts", null, accountValues(account))
                 } else {
@@ -530,10 +604,12 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
                     existing.id
                 }
                 accountIdByUuid[account.uuid] = id
+                localAccountsByUuid[account.uuid] = account.copy(id = id)
             }
+            val localCategoriesByUuid = readCategories(db).associateBy { it.uuid }.toMutableMap()
             val categoryIdByUuid = HashMap<String, Long>()
             for (category in parsed.categories) {
-                val existing = findLocalByUuid(db, "ledger_categories", category.uuid)
+                val existing = localCategoriesByUuid[category.uuid]
                 val id = if (existing == null) {
                     db.insertOrThrow("ledger_categories", null, categoryValues(category))
                 } else {
@@ -541,6 +617,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
                     existing.id
                 }
                 categoryIdByUuid[category.uuid] = id
+                localCategoriesByUuid[category.uuid] = category.copy(id = id)
             }
             val activeLocalAccounts = readAccounts(db).filter { it.deletedAt == null }
             val importedDefault = parsed.accounts
@@ -577,8 +654,9 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
             var adjustmentsImported = 0
             var feesImported = 0
             var duplicateSkipped = 0
+            val existingTransactionUuids = readTransactions(db).mapTo(HashSet()) { it.uuid }
             for (tx in parsed.transactions) {
-                if (findIdBy(db, "ledger_transactions", "uuid", tx.uuid) != null) {
+                if (!existingTransactionUuids.add(tx.uuid)) {
                     duplicateSkipped++
                     continue
                 }
@@ -637,12 +715,17 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
         val categoryIdMap = HashMap<Long, Long>()
         var accountsImported = 0
         var transactionsImported = 0
+        // 单次预载 UUID 索引；事务内每次写入同步更新索引，保持逐行 findLocalByUuid 的可见性。
+        val localAccountsByUuid = readAccounts(db).associateBy { it.uuid }.toMutableMap()
+        val localCategoriesByUuid = readCategories(db).associateBy { it.uuid }.toMutableMap()
+        val localTransactionsByUuid = readTransactions(db).associateBy { it.uuid }.toMutableMap()
 
         for (account in extension.accounts) {
-            val existing = findLocalByUuid(db, "ledger_accounts", account.uuid)
+            val existing = localAccountsByUuid[account.uuid]
             if (existing == null) {
                 val newId = db.insertOrThrow("ledger_accounts", null, accountValues(account))
                 accountIdMap[account.id] = newId
+                localAccountsByUuid[account.uuid] = account.copy(id = newId)
                 accountsImported++
             } else {
                 accountIdMap[account.id] = existing.id
@@ -651,16 +734,18 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
                         "ledger_accounts", accountValues(account), "id = ?",
                         arrayOf(existing.id.toString()),
                     )
+                    localAccountsByUuid[account.uuid] = account.copy(id = existing.id)
                     accountsImported++
                 }
             }
         }
 
         for (category in extension.categories) {
-            val existing = findLocalByUuid(db, "ledger_categories", category.uuid)
+            val existing = localCategoriesByUuid[category.uuid]
             if (existing == null) {
                 val newId = db.insertOrThrow("ledger_categories", null, categoryValues(category))
                 categoryIdMap[category.id] = newId
+                localCategoriesByUuid[category.uuid] = category.copy(id = newId)
             } else {
                 categoryIdMap[category.id] = existing.id
                 if (category.updatedAt >= existing.updatedAt) {
@@ -668,26 +753,29 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
                         "ledger_categories", categoryValues(category), "id = ?",
                         arrayOf(existing.id.toString()),
                     )
+                    localCategoriesByUuid[category.uuid] = category.copy(id = existing.id)
                 }
             }
         }
 
         for (transaction in extension.transactions) {
-            val existing = findLocalByUuid(db, "ledger_transactions", transaction.uuid)
+            val existing = localTransactionsByUuid[transaction.uuid]
             if (existing != null && transaction.updatedAt < existing.updatedAt) continue
             val mapped = transaction.copy(
                 accountId = accountIdMap[transaction.accountId] ?: transaction.accountId,
                 toAccountId = transaction.toAccountId?.let { accountIdMap[it] ?: it },
                 categoryId = transaction.categoryId?.let { categoryIdMap[it] ?: it },
             )
-            if (existing == null) {
+            val id = if (existing == null) {
                 db.insertOrThrow("ledger_transactions", null, transactionValues(mapped))
             } else {
                 db.update(
                     "ledger_transactions", transactionValues(mapped), "id = ?",
                     arrayOf(existing.id.toString()),
                 )
+                existing.id
             }
+            localTransactionsByUuid[transaction.uuid] = mapped.copy(id = id)
             transactionsImported++
         }
         return accountsImported to transactionsImported
@@ -715,35 +803,6 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) {
         writeSyncMeta(db, deviceId, lastSyncAt, schemaVersion, local.themeId)
     }
 
-    private fun hasEquivalentTransaction(
-        db: SQLiteDatabase,
-        parsed: ParsedCsvTransaction,
-        accountId: Long,
-        toAccountId: Long?,
-        categoryId: Long?,
-    ): Boolean {
-        val selection = "deleted_at IS NULL AND tx_type = ? AND account_id = ? AND date = ? " +
-            "AND timestamp_millis = ? AND amount = ? AND currency = ? " +
-            "AND IFNULL(to_account_id, -1) = ? AND IFNULL(category_id, -1) = ? " +
-            "AND note = ? AND IFNULL(linked_asset_key, '') = ? " +
-            "AND IFNULL(subcategory, '') = ?"
-        val args = arrayOf(
-            parsed.txType.name,
-            accountId.toString(),
-            parsed.date,
-            parsed.timestampMillis.toString(),
-            parsed.amount.toString(),
-            parsed.currency.trim().ifEmpty { "CNY" },
-            (toAccountId ?: -1L).toString(),
-            (categoryId ?: -1L).toString(),
-            parsed.note,
-            parsed.linkedAssetKey ?: "",
-            parsed.subcategory ?: "",
-        )
-        db.query("ledger_transactions", arrayOf("id"), selection, args, null, null, null, "1").use { cursor ->
-            return cursor.moveToFirst()
-        }
-    }
 }
 
 // ---- SQLite read helpers ----
@@ -768,20 +827,20 @@ private fun writeSyncMeta(
     schemaVersion: Int,
     themeId: String,
 ) {
-    fun put(key: String, value: String) {
+    fun writeEntry(key: String, value: String) {
         val values = ContentValues().apply {
-            put("key", key)
-            put("value", value)
+            this.put("key", key)
+            this.put("value", value)
         }
         db.insertWithOnConflict("sync_meta", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
-    put("device_id", deviceId)
-    put("schema_version", schemaVersion.toString())
-    put("theme_id", themeId)
+    writeEntry("device_id", deviceId)
+    writeEntry("schema_version", schemaVersion.toString())
+    writeEntry("theme_id", themeId)
     if (lastSyncAt == null) {
         db.delete("sync_meta", "key = ?", arrayOf("last_sync_at"))
     } else {
-        put("last_sync_at", lastSyncAt.toString())
+        writeEntry("last_sync_at", lastSyncAt.toString())
     }
 }
 
@@ -1264,18 +1323,6 @@ private fun findIdByColumn(
         null, null, null, "1",
     ).use { cursor ->
         if (cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getLong(0)
-    }
-    return null
-}
-
-private data class LocalRow(val id: Long, val updatedAt: Long)
-
-private fun findLocalByUuid(db: SQLiteDatabase, table: String, uuid: String): LocalRow? {
-    db.query(
-        table, arrayOf("id", "updated_at"), "uuid = ?", arrayOf(uuid),
-        null, null, null, "1",
-    ).use { cursor ->
-        if (cursor.moveToFirst()) return LocalRow(cursor.getLong(0), cursor.getLong(1))
     }
     return null
 }

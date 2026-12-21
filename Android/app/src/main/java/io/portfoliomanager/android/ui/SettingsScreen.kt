@@ -4,6 +4,7 @@ package io.portfoliomanager.android.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,16 +26,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +81,7 @@ fun SettingsScreen(
         item(key = "settings-title") {
             Column(modifier = Modifier.statusBarsPadding().padding(top = 10.dp, bottom = 2.dp)) {
                 Text("设置", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = theme.inkPrimary)
-                Text("本地安全 · 零权限 · 数据完全由你掌控", style = MaterialTheme.typography.bodySmall, color = theme.textMuted)
+                Text("本地安全 · 零网络权限 · 数据完全由你掌控", style = MaterialTheme.typography.bodySmall, color = theme.textMuted)
             }
         }
 
@@ -95,7 +97,7 @@ fun SettingsScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text("零网络权限 · 100% 本地离线", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = theme.securityCardAccent)
-                        Text("数据只保存在本机 SQLite；文件读写仅通过系统 SAF 选择器，应用不声明任何权限。", style = MaterialTheme.typography.bodySmall, color = theme.textSecondary)
+                        Text("数据只保存在本机 SQLite，不上传任何数据；支持系统分享直导，国产机可选授权本机文件读取。", style = MaterialTheme.typography.bodySmall, color = theme.textSecondary)
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -121,6 +123,64 @@ fun SettingsScreen(
                     StatTile(label = "流水数", value = state.activeTransactions.size.toString(), modifier = Modifier.weight(1f), containerColor = theme.securityTileBg, labelColor = theme.textSecondary, valueColor = theme.inkPrimary, valueStyle = MaterialTheme.typography.titleLarge)
                     StatTile(label = "证券持仓数", value = state.snapshot.holdings.size.toString(), modifier = Modifier.weight(1f), containerColor = theme.securityTileBg, labelColor = theme.textSecondary, valueColor = theme.inkPrimary, valueStyle = MaterialTheme.typography.titleLarge)
                 }
+            }
+        }
+
+        item(key = "settings-file-access") {
+            SectionCard(
+                title = "文件读取权限与分享导入指南",
+                subtitle = "系统分享直导无需额外权限；国产机可选授权本机文件读取",
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "本机文件读取权限",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.inkPrimary,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (safActions.hasFileAccessPermission) {
+                                "已授权 · 可直接读取 file:// 分享的本机文件"
+                            } else {
+                                "未授权 · 可选（系统选择器与分享导入仍可正常使用）"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (safActions.hasFileAccessPermission) theme.income else theme.textMuted,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Pill(
+                        text = if (safActions.hasFileAccessPermission) "已授权" else "未授权 · 可选",
+                        color = if (safActions.hasFileAccessPermission) theme.income else theme.textMuted,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                PrimaryActionButton(
+                    text = "授权本机文件访问（小米 / OPPO / vivo 推荐）",
+                    onClick = safActions.requestFileAccessPermission,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !safActions.hasFileAccessPermission,
+                )
+                Spacer(Modifier.height(8.dp))
+                InfoBanner(
+                    text = "也可以在微信、QQ 或手机文件管理中选择文件 →「分享 / 用其他应用打开」→「投资组合管家」一键导入，无需额外权限。",
+                    color = theme.primary,
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryActionButton(
+                    text = "系统文件选择器（备选）",
+                    onClick = safActions.openWithSystemPicker,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "本机文件读取权限仅用于兼容部分国产机通过 file:// 传入的文件；不授予时仍可通过系统选择器与分享导入。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.textMuted,
+                    lineHeight = 16.sp,
+                )
             }
         }
 
@@ -253,7 +313,7 @@ fun SettingsScreen(
 
         item(key = "settings-footnote") {
             Text(
-                text = "所有文件只通过系统 SAF 文件选择器读写，不申请存储权限、网络权限或其它权限；导入前建议保留一份完整备份。",
+                text = "所有文件只在本机处理，不申请网络权限；仅按需使用本机文件读取权限。导入前建议保留一份完整备份。",
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.textMuted,
             )
@@ -350,9 +410,7 @@ private fun ImportBudgetXlsxOptionsDialog(
     onDismiss: () -> Unit,
     onConfirm: (clearLedger: Boolean) -> Unit,
 ) {
-    val theme = LocalLedgerTheme.current
     var clearLedger by remember { mutableStateOf(false) }
-    val mergeMode = !clearLedger
     AppDialog(
         title = "导入 Budget.xlsx",
         subtitle = "先选择合并或清空方式，再通过系统文件选择器挑选 iOS 记账本导出的 .xlsx 文件。",
@@ -360,36 +418,47 @@ private fun ImportBudgetXlsxOptionsDialog(
         confirmText = "选择 .xlsx 文件",
         onConfirm = { onConfirm(clearLedger) },
     ) {
-        OptionCheckRow(
-            checked = mergeMode,
-            title = "合并导入（推荐）",
-            description = "保留本地已有数据；按 UUID 合并账户、分类与流水，已存在的流水自动跳过。",
-            onCheckedChange = { checked -> if (checked) clearLedger = false },
-        )
-        OptionCheckRow(
-            checked = clearLedger,
-            title = "清空本地账本后导入",
-            description = "先清空本地账户、分类与流水，再写入 Budget.xlsx 的数据；不可撤销，请确认已有备份。",
-            onCheckedChange = { checked -> clearLedger = checked },
-        )
-        InfoBanner(
-            text = if (mergeMode) {
-                "当前方式：合并导入，不会删除本地已有数据。"
-            } else {
-                "当前方式：清空本地账本后导入，证券数据不受影响。"
-            },
-            color = if (mergeMode) theme.primary else theme.expense,
-        )
-        Text(
-            text = "完整 .xlsx 会先在内存中解析校验，再在单个数据库事务中写入；解析失败不会改动本地数据。",
-            style = MaterialTheme.typography.labelSmall,
-            color = theme.textMuted,
-        )
+        BudgetXlsxImportOptions(clearLedger = clearLedger, onClearLedgerChange = { clearLedger = it })
     }
 }
 
+/** Budget.xlsx 导入方式选项：设置页对话框与外部文件确认弹窗共用。 */
 @Composable
-private fun XlsxImportReportDialog(report: XlsxImportReport, onDismiss: () -> Unit) {
+internal fun BudgetXlsxImportOptions(
+    clearLedger: Boolean,
+    onClearLedgerChange: (Boolean) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val mergeMode = !clearLedger
+    OptionRadioRow(
+        selected = mergeMode,
+        title = "合并导入（推荐）",
+        description = "保留本地已有数据；按 UUID 合并账户、分类与流水，已存在的流水自动跳过。",
+        onSelect = { onClearLedgerChange(false) },
+    )
+    OptionRadioRow(
+        selected = clearLedger,
+        title = "清空本地账本后导入",
+        description = "先清空本地账户、分类与流水，再写入 Budget.xlsx 的数据；不可撤销，请确认已有备份。",
+        onSelect = { onClearLedgerChange(true) },
+    )
+    InfoBanner(
+        text = if (mergeMode) {
+            "当前方式：合并导入，不会删除本地已有数据。"
+        } else {
+            "当前方式：清空本地账本后导入，证券数据不受影响。"
+        },
+        color = if (mergeMode) theme.primary else theme.expense,
+    )
+    Text(
+        text = "完整 .xlsx 会先在内存中解析校验，再在单个数据库事务中写入；解析失败不会改动本地数据。",
+        style = MaterialTheme.typography.labelSmall,
+        color = theme.textMuted,
+    )
+}
+
+@Composable
+fun XlsxImportReportDialog(report: XlsxImportReport, onDismiss: () -> Unit) {
     val theme = LocalLedgerTheme.current
     AppDialog(
         title = "Budget.xlsx 导入结果",
@@ -441,9 +510,14 @@ private fun ActionRow(
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = theme.inkPrimary)
         Spacer(Modifier.height(3.dp))
-        Text(description, style = MaterialTheme.typography.bodySmall, color = theme.textMuted, lineHeight = 18.sp)
+        Text(description, style = MaterialTheme.typography.bodySmall, color = theme.textMuted, lineHeight = 17.sp)
         Spacer(Modifier.height(10.dp))
-        PrimaryActionButton(text = buttonLabel, onClick = onClick)
+        SecondaryActionButton(
+            text = buttonLabel,
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth(),
+            containerColor = theme.barBg.copy(alpha = 0.72f),
+        )
     }
 }
 
@@ -452,61 +526,90 @@ private fun ImportJsonOptionsDialog(
     onDismiss: () -> Unit,
     onConfirm: (clearPortfolio: Boolean, clearLedger: Boolean) -> Unit,
 ) {
-    val theme = LocalLedgerTheme.current
     var clearPortfolio by remember { mutableStateOf(false) }
     var clearLedger by remember { mutableStateOf(false) }
-    val mergeMode = !clearPortfolio && !clearLedger
     AppDialog(
         title = "导入完整 JSON",
-        subtitle = "先勾选导入方式，再通过系统文件选择器挑选 JSON 文件。",
+        subtitle = "先选择导入方式（合并或清空），再通过系统文件选择器挑选 JSON 文件。",
         onDismiss = onDismiss,
         confirmText = "选择 JSON 文件",
         onConfirm = { onConfirm(clearPortfolio, clearLedger) },
     ) {
-        OptionCheckRow(
-            checked = mergeMode,
-            title = "合并导入（推荐）",
-            description = "保留本地已有数据，按主键 / 唯一键合并覆盖同项。",
-            onCheckedChange = { checked ->
-                if (checked) {
-                    clearPortfolio = false
-                    clearLedger = false
-                }
+        JsonImportOptions(
+            clearPortfolio = clearPortfolio,
+            clearLedger = clearLedger,
+            onChange = { portfolio, ledger ->
+                clearPortfolio = portfolio
+                clearLedger = ledger
             },
-        )
-        OptionCheckRow(
-            checked = clearPortfolio,
-            title = "清空证券数据后导入",
-            description = "先清空 assets、holdings、snapshots、income_periods、quarterly_reports、fx_rates、quotes、dividends、dividend_fetch_meta 九张表。",
-            onCheckedChange = { clearPortfolio = it },
-        )
-        OptionCheckRow(
-            checked = clearLedger,
-            title = "清空账本数据后导入",
-            description = "先清空本地账户、分类与流水，再写入 JSON 的 ledger_extension（若文件不含账本扩展，将只剩空账本）。",
-            onCheckedChange = { clearLedger = it },
-        )
-        val summary = when {
-            mergeMode -> "当前方式：合并导入，不会删除任何本地数据。"
-            clearPortfolio && clearLedger -> "当前方式：清空证券数据与账本数据后导入，不可撤销，请确认已有备份。"
-            clearPortfolio -> "当前方式：清空证券数据后导入，账本数据保留并合并。"
-            else -> "当前方式：清空账本数据后导入，证券数据保留并合并。"
-        }
-        InfoBanner(text = summary, color = if (mergeMode) theme.primary else theme.expense)
-        Text(
-            text = "完整 JSON 会先整体解析校验，再在单个数据库事务中写入；解析失败不会改动本地数据。",
-            style = MaterialTheme.typography.labelSmall,
-            color = theme.textMuted,
         )
     }
 }
 
+/** JSON 导入方式选项：设置页对话框与外部文件确认弹窗共用。 */
+private enum class JsonImportMode(val clearPortfolio: Boolean, val clearLedger: Boolean) {
+    MERGE(false, false),
+    CLEAR_PORTFOLIO(true, false),
+    CLEAR_LEDGER(false, true),
+    CLEAR_ALL(true, true),
+}
+
+/** JSON 导入方式选项：互斥单选，覆盖合并 / 清空证券 / 清空账本 / 清空全部。 */
 @Composable
-private fun OptionCheckRow(
-    checked: Boolean,
+internal fun JsonImportOptions(
+    clearPortfolio: Boolean,
+    clearLedger: Boolean,
+    onChange: (clearPortfolio: Boolean, clearLedger: Boolean) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val selectedMode = JsonImportMode.entries.firstOrNull {
+        it.clearPortfolio == clearPortfolio && it.clearLedger == clearLedger
+    } ?: JsonImportMode.MERGE
+    OptionRadioRow(
+        selected = selectedMode == JsonImportMode.MERGE,
+        title = "合并导入（推荐）",
+        description = "保留本地已有数据，按主键 / 唯一键合并覆盖同项。",
+        onSelect = { onChange(false, false) },
+    )
+    OptionRadioRow(
+        selected = selectedMode == JsonImportMode.CLEAR_PORTFOLIO,
+        title = "清空证券数据后导入",
+        description = "先清空 assets、holdings、snapshots、income_periods、quarterly_reports、fx_rates、quotes、dividends、dividend_fetch_meta 九张表。",
+        onSelect = { onChange(true, false) },
+    )
+    OptionRadioRow(
+        selected = selectedMode == JsonImportMode.CLEAR_LEDGER,
+        title = "清空账本数据后导入",
+        description = "先清空本地账户、分类与流水，再写入 JSON 的 ledger_extension（若文件不含账本扩展，将只剩空账本）。",
+        onSelect = { onChange(false, true) },
+    )
+    OptionRadioRow(
+        selected = selectedMode == JsonImportMode.CLEAR_ALL,
+        title = "清空全部数据后导入",
+        description = "先清空证券九张表与本地账本，再整体写入 JSON；不可撤销，请先确认已有备份。",
+        onSelect = { onChange(true, true) },
+    )
+    val summary = when (selectedMode) {
+        JsonImportMode.MERGE -> "当前方式：合并导入，不会删除任何本地数据。"
+        JsonImportMode.CLEAR_ALL -> "当前方式：清空证券数据与账本数据后导入，不可撤销，请确认已有备份。"
+        JsonImportMode.CLEAR_PORTFOLIO -> "当前方式：清空证券数据后导入，账本数据保留并合并。"
+        JsonImportMode.CLEAR_LEDGER -> "当前方式：清空账本数据后导入，证券数据保留并合并。"
+    }
+    InfoBanner(text = summary, color = if (selectedMode == JsonImportMode.MERGE) theme.primary else theme.expense)
+    Text(
+        text = "完整 JSON 会先整体解析校验，再在单个数据库事务中写入；解析失败不会改动本地数据。",
+        style = MaterialTheme.typography.labelSmall,
+        color = theme.textMuted,
+    )
+}
+
+/** 互斥选项行：整行与单选按钮都可命中，不存在选中后无法切换的死区。 */
+@Composable
+internal fun OptionRadioRow(
+    selected: Boolean,
     title: String,
     description: String,
-    onCheckedChange: (Boolean) -> Unit,
+    onSelect: () -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
     val shape = RoundedCornerShape(14.dp)
@@ -514,12 +617,17 @@ private fun OptionCheckRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (checked) theme.barBg else theme.trackGray.copy(alpha = 0.45f))
-            .clickable { onCheckedChange(!checked) }
+            .background(if (selected) theme.barBg else theme.trackGray.copy(alpha = 0.45f))
+            .border(
+                width = 1.dp,
+                color = if (selected) theme.primary.copy(alpha = 0.38f) else Color.Transparent,
+                shape = shape,
+            )
+            .clickable(onClick = onSelect)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = checked, onCheckedChange = { onCheckedChange(it) })
+        RadioButton(selected = selected, onClick = onSelect)
         Spacer(Modifier.width(6.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = theme.inkPrimary)
@@ -534,9 +642,8 @@ private fun CsvImportAccountDialog(
     onDismiss: () -> Unit,
     onConfirm: (Long) -> Unit,
 ) {
-    val theme = LocalLedgerTheme.current
-    var selectedId by remember(accounts) {
-        mutableStateOf(accounts.firstOrNull { !it.archived }?.id ?: accounts.firstOrNull()?.id)
+    var selectedId by rememberSaveable {
+        mutableStateOf(accounts.firstOrNull { !it.archived }?.id ?: accounts.firstOrNull()?.id ?: -1L)
     }
     val selected = accounts.firstOrNull { it.id == selectedId }
     AppDialog(
@@ -547,27 +654,43 @@ private fun CsvImportAccountDialog(
         confirmEnabled = selected != null,
         onConfirm = { selected?.let { onConfirm(it.id) } },
     ) {
-        if (accounts.isEmpty()) {
-            InfoBanner(text = "当前没有可用账户，请先在「账户」页新建账户。", color = theme.expense)
-        } else {
-            PickerField(
-                label = "入账账户（账单账户名匹配不到时使用）",
-                options = accounts,
-                selected = selected,
-                optionLabel = { "${it.name} · ${it.currency} · ${accountTypeLabel(it.type)}${if (it.archived) " · 已归档" else ""}" },
-                onSelect = { selectedId = it.id },
-            )
-        }
-        InfoBanner(
-            text = "导入时优先匹配账单中的「账户」列；匹配不到则使用上方所选账户。支持微信支付账单、支付宝账单与本应用导出的收支流水 CSV；自动识别 UTF-8 / GB18030 编码，重复流水自动跳过。",
-            color = theme.primary,
-        )
-        Text(
-            text = "识别不出的账户、非法金额或缺失类别会写入告警；导入结果会在完成后弹窗展示。",
-            style = MaterialTheme.typography.labelSmall,
-            color = theme.textMuted,
+        CsvImportAccountOptions(
+            accounts = accounts,
+            selectedId = selectedId,
+            onSelect = { selectedId = it },
         )
     }
+}
+
+/** CSV 入账账户选择与说明：设置页对话框与外部文件确认弹窗共用。 */
+@Composable
+internal fun CsvImportAccountOptions(
+    accounts: List<Account>,
+    selectedId: Long?,
+    onSelect: (Long) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val selected = accounts.firstOrNull { it.id == selectedId }
+    if (accounts.isEmpty()) {
+        InfoBanner(text = "当前没有可用账户，请先在「账户」页新建账户。", color = theme.expense)
+    } else {
+        PickerField(
+            label = "入账账户（账单账户名匹配不到时使用）",
+            options = accounts,
+            selected = selected,
+            optionLabel = { "${it.name} · ${it.currency} · ${accountTypeLabel(it.type)}${if (it.archived) " · 已归档" else ""}" },
+            onSelect = { onSelect(it.id) },
+        )
+    }
+    InfoBanner(
+        text = "导入时优先匹配账单中的「账户」列；匹配不到则使用上方所选账户。支持微信支付账单、支付宝账单与本应用导出的收支流水 CSV；自动识别 UTF-8 / GB18030 编码，重复流水自动跳过。",
+        color = theme.primary,
+    )
+    Text(
+        text = "识别不出的账户、非法金额或缺失类别会写入告警；导入结果会在完成后弹窗展示。",
+        style = MaterialTheme.typography.labelSmall,
+        color = theme.textMuted,
+    )
 }
 
 private fun csvFormatLabel(format: CsvFormat): String = when (format) {
@@ -578,7 +701,7 @@ private fun csvFormatLabel(format: CsvFormat): String = when (format) {
 }
 
 @Composable
-private fun CsvImportReportDialog(report: CsvImportReport, onDismiss: () -> Unit) {
+fun CsvImportReportDialog(report: CsvImportReport, onDismiss: () -> Unit) {
     val theme = LocalLedgerTheme.current
     AppDialog(
         title = "CSV 导入结果",

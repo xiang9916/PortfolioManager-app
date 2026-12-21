@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,6 +45,10 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,13 +110,19 @@ fun AccountsScreen(
     var marketFilterName by rememberSaveable { mutableStateOf<String?>(null) }
     val marketFilter: AssetMarket? = marketFilterName?.let { name -> AssetMarket.entries.firstOrNull { it.name == name } }
 
-    val summary = state.netWorthSummary
     val valuation = state.portfolioValuation
     val activeAccounts = state.activeAccounts
-    val fundingAccounts = activeAccounts.filter { it.type != AccountType.CREDIT }
-    val creditAccounts = activeAccounts.filter { it.type == AccountType.CREDIT }
-    val fundingTotalCny = fundingAccounts.sumOf { account -> state.accountBalances.byAccountId(account.id)?.balanceCny ?: 0.0 }
-    val creditDebtCny = creditAccounts.sumOf { account -> state.accountBalances.byAccountId(account.id)?.outstandingDebtCny ?: 0.0 }
+    val fundingAccounts = remember(activeAccounts) { activeAccounts.filter { it.type != AccountType.CREDIT } }
+    val creditAccounts = remember(activeAccounts) { activeAccounts.filter { it.type == AccountType.CREDIT } }
+    val balancesById = remember(state.accountBalances) {
+        state.accountBalances.accounts.associateBy { it.account.id }
+    }
+    val fundingTotalCny = remember(fundingAccounts, balancesById) {
+        fundingAccounts.sumOf { balancesById[it.id]?.balanceCny ?: 0.0 }
+    }
+    val creditDebtCny = remember(creditAccounts, balancesById) {
+        creditAccounts.sumOf { balancesById[it.id]?.outstandingDebtCny ?: 0.0 }
+    }
     val nextSortOrder = remember(state.snapshot.accounts) { (state.snapshot.accounts.maxOfOrNull { it.sortOrder } ?: 0) + 1 }
     val masked = state.privacyMasked
 
@@ -178,7 +189,7 @@ fun AccountsScreen(
             }
 
             item(key = "funding-group") {
-                SectionCard {
+                SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
                     GroupHeader(
                         title = "资金账户",
                         trailing = "余额 ${if (masked) "****" else state.displayMoney(fundingTotalCny)}",
@@ -186,26 +197,31 @@ fun AccountsScreen(
                         expanded = fundsExpanded,
                         onToggle = { fundsExpanded = !fundsExpanded },
                     )
-                    if (fundsExpanded) {
-                        if (fundingAccounts.isEmpty()) {
-                            EmptyHint("还没有资金账户，点击右上角 + 新建。")
-                        } else {
-                            fundingAccounts.forEach { account ->
-                                AccountRow(
-                                    account = account,
-                                    balance = state.accountBalances.byAccountId(account.id),
-                                    masked = masked,
-                                    isCredit = false,
-                                    onClick = { accountEditor = AccountEditorTarget(account) },
-                                )
-                            }
-                        }
+                    if (fundsExpanded && fundingAccounts.isEmpty()) {
+                        EmptyHint("还没有资金账户，点击右上角 + 新建。")
+                    }
+                }
+            }
+            if (fundsExpanded && fundingAccounts.isNotEmpty()) {
+                items(
+                    items = fundingAccounts,
+                    key = { account -> "funding-account-${account.id}" },
+                    contentType = { "funding-account" },
+                ) { account ->
+                    SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp)) {
+                        AccountRow(
+                            account = account,
+                            balance = balancesById[account.id],
+                            masked = masked,
+                            isCredit = false,
+                            onClick = { accountEditor = AccountEditorTarget(account) },
+                        )
                     }
                 }
             }
 
             item(key = "credit-group") {
-                SectionCard {
+                SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
                     GroupHeader(
                         title = "信用账户",
                         trailing = "欠款 ${if (masked) "****" else state.displayMoney(creditDebtCny)}",
@@ -213,26 +229,31 @@ fun AccountsScreen(
                         expanded = creditExpanded,
                         onToggle = { creditExpanded = !creditExpanded },
                     )
-                    if (creditExpanded) {
-                        if (creditAccounts.isEmpty()) {
-                            EmptyHint("还没有信用账户，点击右上角 + 新建信用卡。")
-                        } else {
-                            creditAccounts.forEach { account ->
-                                AccountRow(
-                                    account = account,
-                                    balance = state.accountBalances.byAccountId(account.id),
-                                    masked = masked,
-                                    isCredit = true,
-                                    onClick = { accountEditor = AccountEditorTarget(account) },
-                                )
-                            }
-                        }
+                    if (creditExpanded && creditAccounts.isEmpty()) {
+                        EmptyHint("还没有信用账户，点击右上角 + 新建信用卡。")
+                    }
+                }
+            }
+            if (creditExpanded && creditAccounts.isNotEmpty()) {
+                items(
+                    items = creditAccounts,
+                    key = { account -> "credit-account-${account.id}" },
+                    contentType = { "credit-account" },
+                ) { account ->
+                    SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp)) {
+                        AccountRow(
+                            account = account,
+                            balance = balancesById[account.id],
+                            masked = masked,
+                            isCredit = true,
+                            onClick = { accountEditor = AccountEditorTarget(account) },
+                        )
                     }
                 }
             }
 
             item(key = "invest-group") {
-                SectionCard {
+                SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
                     GroupHeader(
                         title = "投资",
                         trailing = if (masked) "****" else formatTrimMoney(valuation.totalMarketValueCny, "CNY"),
@@ -243,7 +264,11 @@ fun AccountsScreen(
                             AddHoldingButton(onClick = { holdingEditor = HoldingEditorTarget(null, null, null) })
                         },
                     )
-                    if (investExpanded) {
+                }
+            }
+            if (investExpanded) {
+                item(key = "invest-summary") {
+                    SectionCard {
                         // 汇总条：总成本 / 未实现资本利得（金额 + 百分比）
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -314,24 +339,33 @@ fun AccountsScreen(
                                 )
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        if (filteredPositions.isEmpty()) {
+                    }
+                }
+                if (filteredPositions.isEmpty()) {
+                    item(key = "invest-empty") {
+                        SectionCard {
                             EmptyHint(if (marketFilter == null) "暂无证券持仓，点击「+ 持仓」录入。" else "该市场暂无持仓。")
-                        } else {
-                            filteredPositions.forEach { position ->
-                                HoldingRow(
-                                    position = position,
-                                    missingAsset = position.assetKey in valuation.missingAssetKeys,
-                                    masked = masked,
-                                    onClick = {
-                                        holdingEditor = HoldingEditorTarget(
-                                            existing = position,
-                                            asset = state.assetsByKey[position.assetKey],
-                                            holding = state.holdingsByKey[position.assetKey],
-                                        )
-                                    },
-                                )
-                            }
+                        }
+                    }
+                } else {
+                    items(
+                        items = filteredPositions,
+                        key = { position -> "holding-${position.assetKey}" },
+                        contentType = { "holding" },
+                    ) { position ->
+                        SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp)) {
+                            HoldingRow(
+                                position = position,
+                                missingAsset = position.assetKey in valuation.missingAssetKeys,
+                                masked = masked,
+                                onClick = {
+                                    holdingEditor = HoldingEditorTarget(
+                                        existing = position,
+                                        asset = state.assetsByKey[position.assetKey],
+                                        holding = state.holdingsByKey[position.assetKey],
+                                    )
+                                },
+                            )
                         }
                     }
                 }
@@ -345,7 +379,11 @@ fun AccountsScreen(
                 .padding(end = 18.dp, bottom = 18.dp)
                 .size(58.dp)
                 .clip(CircleShape)
-                .clickable { showTransfer = true },
+                .clickable { showTransfer = true }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "新建转账"
+                },
             shape = CircleShape,
             color = theme.accent,
             contentColor = theme.accentInk,
@@ -524,6 +562,7 @@ private fun NetWorthHeroCard(
                     size = 34.dp,
                     containerColor = theme.barBg,
                     contentColor = theme.primary,
+                    contentDescription = if (masked) "显示金额" else "隐藏金额",
                 ) {
                     EyeGlyph(open = !masked, tint = theme.primary, size = 18.dp)
                 }
@@ -535,6 +574,7 @@ private fun NetWorthHeroCard(
                     size = 34.dp,
                     containerColor = theme.barBg,
                     contentColor = theme.primary,
+                    contentDescription = "汇率管理",
                 ) {
                     SwapArrowsGlyph(tint = theme.primary, size = 18.dp)
                 }
