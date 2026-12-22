@@ -49,8 +49,8 @@ android {
         applicationId = "io.portfoliomanager.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 80002
-        versionName = (project.findProperty("versionName") as String?) ?: "0.8-alpha.2"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 80003
+        versionName = (project.findProperty("versionName") as String?) ?: "0.8-alpha.3"
     }
 
     signingConfigs {

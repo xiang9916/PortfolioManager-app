@@ -6,7 +6,7 @@
 
 ## 0. 现状速览
 - 原生 macOS (SwiftUI) + Android (Jetpack Compose) 个人投资组合与离线账本 App。
-- 当前版本 **v0.8-alpha.2**（macOS 版本号在 `scripts/Info.plist`，Android 版本号在 `Android/app/build.gradle.kts`，两者同步推进）；Schema **v10**（Android 本地 SQLite 账本 v3）；LicenseRef-MITNC-1.0；作者 xiang9916。
+- 当前版本 **v0.8-alpha.3**（macOS 版本号在 `scripts/Info.plist`，Android 版本号在 `Android/app/build.gradle.kts`，两者同步推进）；Schema **v10**（Android 本地 SQLite 账本 v3）；LicenseRef-MITNC-1.0；作者 xiang9916。
 - 线上双远端同步：GitHub `origin` = `xiang9916/PortfolioManager-app`、Gitee `gitee` = `xiang9916/PortfolioManager-app`，代码、tag 与 Release 附件（macOS DMG + Android APK）双向保持一致。
 - git 仓库根 = 本文件所在目录；父目录本身不是 git 仓库（勿在父目录里跑 git 命令）。
 
