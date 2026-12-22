@@ -12,7 +12,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -394,7 +396,10 @@ private fun tabularTypography(): Typography = with(Typography()) {
 
 val LedgerTypography: Typography = tabularTypography()
 
-/** 主题入口：注入指定预设的亮/暗设计令牌，系统暗色为默认。 */
+/** 全局 UI 缩放比例：将界面各组件整体缩小至 80%，提升信息密度与单屏承载量。 */
+const val UI_COMPACT_SCALE: Float = 0.80f
+
+/** 主题入口：注入指定预设的亮/暗设计令牌与 80% 紧凑缩放密度，系统暗色为默认。 */
 @Composable
 fun PortfolioManagerTheme(
     themePreset: LedgerThemePreset = LedgerThemePreset.CLASSIC_YELLOW,
@@ -402,7 +407,15 @@ fun PortfolioManagerTheme(
     content: @Composable () -> Unit,
 ) {
     val tokens = ledgerThemeTokens(themePreset, darkTheme)
-    CompositionLocalProvider(LocalLedgerTheme provides tokens) {
+    val baseDensity = LocalDensity.current
+    val compactDensity = Density(
+        density = baseDensity.density * UI_COMPACT_SCALE,
+        fontScale = baseDensity.fontScale,
+    )
+    CompositionLocalProvider(
+        LocalLedgerTheme provides tokens,
+        LocalDensity provides compactDensity,
+    ) {
         MaterialTheme(
             colorScheme = ledgerColorScheme(tokens),
             typography = LedgerTypography,

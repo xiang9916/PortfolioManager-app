@@ -4,7 +4,7 @@ import androidx.compose.runtime.Immutable
 
 /** 卡片账本账目类型。 */
 enum class AccountType {
-    CASH, DEBIT, CREDIT, EWALLET, BROKERAGE
+    CASH, DEBIT, CREDIT, EWALLET, BROKERAGE, RECEIVABLE, PAYABLE
 }
 
 /** 账本账户；uuid 供增量同步，deletedAt 为软删除时间戳。 */
@@ -26,7 +26,36 @@ data class Account(
     val cardTail: String = "",
     /** 是否计入总资产汇总；关闭后仍单独计算该账户余额，只是不计入净资产。 */
     val includeInAssets: Boolean = true,
+    /** 选填备注。 */
+    val note: String = "",
+    /** 选填到期日（YYYY-MM-DD）。 */
+    val dueDate: String = "",
 )
+
+/** 策略分组：每只投资资产只归属一个分组；系统内置默认分组不可删除。 */
+@Immutable
+data class StrategyGroup(
+    val id: String,
+    val name: String,
+    val icon: String = DEFAULT_ICON,
+    val sortOrder: Double = 0.0,
+    val isDefault: Boolean = id == DEFAULT_ID,
+) {
+    companion object {
+        const val DEFAULT_ID = "default"
+        const val DEFAULT_NAME = "默认分组"
+        const val DEFAULT_ICON = "folder"
+        const val DEFAULT_SORT_ORDER = 999999.0
+
+        fun defaultGroup(): StrategyGroup = StrategyGroup(
+            id = DEFAULT_ID,
+            name = DEFAULT_NAME,
+            icon = DEFAULT_ICON,
+            sortOrder = DEFAULT_SORT_ORDER,
+            isDefault = true,
+        )
+    }
+}
 
 /** 账本交易类型。 */
 enum class TxType {

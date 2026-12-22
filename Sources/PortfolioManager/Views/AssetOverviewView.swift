@@ -4,7 +4,14 @@ import PortfolioCore
 
 /// 模块1：资产总览 — 总市值/总成本 + 当前资产大类配置 + 历史财务表现 + 可视化图表。
 public struct AssetOverviewView: View {
+    private enum AllocationDimension: String, CaseIterable, Identifiable {
+        case assetClass = "按资产大类"
+        case strategyGroup = "按策略分组"
+        var id: String { rawValue }
+    }
+
     @Bindable var store: AppStore
+    @AppStorage("overview.allocationDimension") private var allocationDimension: AllocationDimension = .assetClass
 
     public var body: some View {
         ScrollView {
@@ -157,11 +164,13 @@ public struct AssetOverviewView: View {
     // MARK: allocation
 
     private func allocationSection(_ alloc: AllocationSnapshot) -> some View {
-        HStack(alignment: .top, spacing: 24) {
+        let visibleGroups = store.strategyGroupSummaries.filter { !($0.isDefault && $0.assetCount == 0) && $0.marketValue > 0 }
+        let strategyPalette: [Color] = [.indigo, .blue, .purple, .teal, .orange, .pink, .green, .cyan]
+        return HStack(alignment: .top, spacing: 24) {
             // Donut
             if store.hideNumbers {
                 PrivacyPlaceholder().frame(width: 260, height: 260)
-            } else {
+            } else if allocationDimension == .assetClass {
                 Chart(alloc.slices) { slice in
                     SectorMark(
                         angle: .value("占比", slice.weight),
@@ -172,19 +181,54 @@ public struct AssetOverviewView: View {
                     .foregroundStyle(AssetClassStyle.color(slice.assetClass))
                 }
                 .frame(width: 260, height: 260)
+            } else {
+                Chart(Array(visibleGroups.enumerated()), id: \.element.id) { idx, grp in
+                    SectorMark(
+                        angle: .value("占比", grp.weight),
+                        innerRadius: .ratio(0.62),
+                        angularInset: 1.5
+                    )
+                    .cornerRadius(3)
+                    .foregroundStyle(strategyPalette[idx % strategyPalette.count])
+                }
+                .frame(width: 260, height: 260)
             }
 
             // Legend + values
             VStack(alignment: .leading, spacing: 8) {
-                Text("资产大类配置").font(.headline)
-                ForEach(alloc.slices) { slice in
-                    HStack(spacing: 8) {
-                        Circle().fill(AssetClassStyle.color(slice.assetClass)).frame(width: 10, height: 10)
-                        Text(AssetClassStyle.displayName(slice.assetClass)).font(.subheadline)
-                        Spacer()
-                        Text(money(slice.value)).font(.subheadline).monospacedDigit()
-                        Text(pct(slice.weight)).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
-                            .frame(width: 64, alignment: .trailing)
+                HStack {
+                    Text(allocationDimension == .assetClass ? "资产大类配置" : "策略分组配置").font(.headline)
+                    Spacer()
+                    Picker("", selection: $allocationDimension) {
+                        ForEach(AllocationDimension.allCases) { dim in
+                            Text(dim.rawValue).tag(dim)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 190)
+                }
+                if allocationDimension == .assetClass {
+                    ForEach(alloc.slices) { slice in
+                        HStack(spacing: 8) {
+                            Circle().fill(AssetClassStyle.color(slice.assetClass)).frame(width: 10, height: 10)
+                            Text(AssetClassStyle.displayName(slice.assetClass)).font(.subheadline)
+                            Spacer()
+                            Text(money(slice.value)).font(.subheadline).monospacedDigit()
+                            Text(pct(slice.weight)).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                                .frame(width: 64, alignment: .trailing)
+                        }
+                    }
+                } else {
+                    ForEach(Array(visibleGroups.enumerated()), id: \.element.id) { idx, grp in
+                        HStack(spacing: 8) {
+                            Circle().fill(strategyPalette[idx % strategyPalette.count]).frame(width: 10, height: 10)
+                            Text("\(grp.name)（\(grp.assetCount)）").font(.subheadline)
+                            Spacer()
+                            Text(money(grp.marketValue)).font(.subheadline).monospacedDigit()
+                            Text(pct(grp.weight)).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                                .frame(width: 64, alignment: .trailing)
+                        }
                     }
                 }
             }

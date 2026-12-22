@@ -52,6 +52,8 @@ data class PositionValuation(
     val marketValueCny: Double,
     val costCny: Double,
     val unrealizedPnlCny: Double,
+    val strategyGroupId: String = StrategyGroup.DEFAULT_ID,
+    val sortOrder: Double = 0.0,
 )
 
 /** 按市场聚合的证券市值/成本/未实现资本利得（CNY）。 */
@@ -102,7 +104,17 @@ data class NetWorthSummary(
     val missingFxCurrencies: Set<String>,
     val accountBalances: AccountBalances,
     val securities: SecuritiesValuation,
+    /** 计入总资产的应收账户余额（折 CNY）。 */
+    val receivableCny: Double = 0.0,
+    /** 应付账户欠款（折 CNY）。 */
+    val payableDebtCny: Double = 0.0,
+    /** 总负债 = 信用账户欠款 + 应付账户欠款（折 CNY）。 */
+    val totalLiabilitiesCny: Double = creditCardDebtCny,
 )
+
+/** 兼容旧称：Android 的净资产汇总同时承载账户余额与持仓估值。 */
+typealias NetWorthSnapshot = NetWorthSummary
+typealias AccountBalancesSummary = NetWorthSummary
 
 /** 单日收支汇总，date 为 YYYY-MM-DD。 */
 @Immutable
@@ -273,7 +285,8 @@ object ValuationEngine {
             val balance = balances[account.id] ?: account.initialBalance
             val balanceInCny = fx.toCny(balance, account.currency)
             val isCredit = account.type == AccountType.CREDIT
-            val debtLocal: Double? = if (isCredit) maxOf(0.0, -balance) else null
+            val isDebtAccount = isCredit || account.type == AccountType.PAYABLE
+            val debtLocal: Double? = if (isDebtAccount) maxOf(0.0, -balance) else null
             val debtInCny: Conversion? = debtLocal?.let { fx.toCny(it, account.currency) }
             val availableCredit: Double? = if (isCredit && account.creditLimit != null) {
                 maxOf(0.0, account.creditLimit - (debtLocal ?: 0.0))
@@ -360,6 +373,9 @@ object ValuationEngine {
                 marketValueCny = valueInCny.amount,
                 costCny = costInCny.amount,
                 unrealizedPnlCny = valueInCny.amount - costInCny.amount,
+                strategyGroupId = asset?.strategyGroupId?.takeIf { it.isNotBlank() }
+                    ?: StrategyGroup.DEFAULT_ID,
+                sortOrder = asset?.sortOrder ?: 0.0,
             )
         }
 
@@ -398,7 +414,7 @@ object ValuationEngine {
     }
 
     /**
-     * 总净资产 = 现金/储蓄/电子钱包/券商现金 + 证券持仓市值 - 信用卡负债，
+     * 总净资产 = 现金/储蓄/电子钱包/券商现金/应收 + 证券持仓市值 - 信用卡欠款 - 应付欠款，
      * 统一折 CNY，并按 fxRates 再折成 displayCurrency。
      */
     fun netWorth(
@@ -437,6 +453,8 @@ object ValuationEngine {
         var eWallet = 0.0
         var brokerageCash = 0.0
         var creditDebt = 0.0
+        var receivable = 0.0
+        var payableDebt = 0.0
         for (balance in balanceResult.accounts) {
             if (!balance.account.includeInAssets) continue
             when (balance.account.type) {
@@ -445,10 +463,13 @@ object ValuationEngine {
                 AccountType.EWALLET -> eWallet += balance.balanceCny
                 AccountType.BROKERAGE -> brokerageCash += balance.balanceCny
                 AccountType.CREDIT -> creditDebt += balance.outstandingDebtCny ?: 0.0
+                AccountType.RECEIVABLE -> receivable += balance.balanceCny
+                AccountType.PAYABLE -> payableDebt += balance.outstandingDebtCny ?: 0.0
             }
         }
-        val totalAssets = cash + savings + eWallet + brokerageCash + securitiesResult.totalMarketValueCny
-        val netWorthCny = totalAssets - creditDebt
+        val totalAssets = cash + savings + eWallet + brokerageCash + receivable + securitiesResult.totalMarketValueCny
+        val totalLiabilities = creditDebt + payableDebt
+        val netWorthCny = totalAssets - totalLiabilities
         val display = normalizeCurrency(displayCurrency).ifEmpty { "CNY" }
         val displayConversion = fx.convert(netWorthCny, "CNY", display)
         val missing = LinkedHashSet<String>()
@@ -462,13 +483,17 @@ object ValuationEngine {
             eWalletCny = eWallet,
             brokerageCashCny = brokerageCash,
             securitiesCny = securitiesResult.totalMarketValueCny,
-            creditCardDebtCny = creditDebt,
+            // 旧字段名保留；其值承载总负债，供既有调用方直接得到信用 + 应付欠款。
+            creditCardDebtCny = totalLiabilities,
             totalAssetsCny = totalAssets,
             netWorthCny = netWorthCny,
             netWorthDisplay = displayConversion.amount,
             missingFxCurrencies = missing.toSet(),
             accountBalances = balanceResult,
             securities = securitiesResult,
+            receivableCny = receivable,
+            payableDebtCny = payableDebt,
+            totalLiabilitiesCny = totalLiabilities,
         )
     }
 

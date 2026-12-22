@@ -24,7 +24,7 @@ final class SchemaMigrationTests: XCTestCase {
 
     func testFreshDatabaseIsAtLatestVersionAndRoundTripsPriceColumns() throws {
         let db = try Database(path: path("fresh.db"))
-        XCTAssertEqual(Schema.version, 10)
+        XCTAssertEqual(Schema.version, 11)
         XCTAssertEqual(db.currentSchemaVersion(), Schema.version)
 
         try db.upsertPrices([PricePoint(assetKey: "FICT", date: "2026-10-23", close: 3.0,
@@ -100,5 +100,51 @@ final class SchemaMigrationTests: XCTestCase {
         try db.migrate()
         XCTAssertEqual(db.currentSchemaVersion(), Schema.version)
         XCTAssertEqual(try db.fetchPrices(assetKey: "FICT").count, 1)
+    }
+
+    /// v10 旧库（无 strategy_groups 表、assets 无 strategy_group_id 列）→ v11：
+    /// 内置默认分组建好，存量标的自动归入默认分组；重复 migrate 幂等。
+    func testUpgradeFromV10AddsStrategyGroupsAndMovesExistingAssetsToDefault() throws {
+        let file = path("upgrade-v10.db")
+        do {
+            let db = try Database(path: file)
+            try db.upsertAssets([Asset(key: "FICT", name: "虚构标的",
+                                       pool: .domestic, currency: "CNY", sortOrder: 1)])
+            // 手工退回 v10 形状：没有 strategy_groups 表，assets 也没有 strategy_group_id 列。
+            try db.exec("ALTER TABLE assets DROP COLUMN strategy_group_id;")
+            try db.exec("DROP TABLE strategy_groups;")
+            try db.exec("UPDATE schema_meta SET value='10' WHERE key='version'")
+        }
+
+        let upgraded = try Database(path: file)
+        XCTAssertEqual(upgraded.currentSchemaVersion(), 11)
+        let groups = try upgraded.fetchStrategyGroups()
+        XCTAssertEqual(groups.map(\.id), ["default"])
+        let def = try XCTUnwrap(groups.first)
+        XCTAssertEqual(def.name, "默认分组")
+        XCTAssertEqual(def.icon, "folder")
+        XCTAssertEqual(def.sortOrder, 999999)
+        XCTAssertTrue(def.isDefault)
+        XCTAssertEqual(def.id, StrategyGroup.defaultId)
+
+        let assets = try upgraded.fetchAssets()
+        XCTAssertEqual(assets.count, 1)
+        XCTAssertEqual(assets.first?.strategyGroupId, "default")
+        XCTAssertEqual(assets.first?.sortOrder, 1)
+
+        // 幂等：再跑一次不重复建默认分组、不丢资产。
+        try upgraded.migrate()
+        XCTAssertEqual(try upgraded.fetchStrategyGroups().count, 1)
+        XCTAssertEqual(try upgraded.fetchAssets().count, 1)
+    }
+
+    /// 指向不存在分组的脏数据在迁移归一后回退 default。
+    func testNormalizeOrphanStrategyGroupAssignmentFallsBackToDefault() throws {
+        let db = try Database(path: path("orphan.db"))
+        try db.upsertAssets([Asset(key: "FICT", name: "虚构标的",
+                                   pool: .domestic, currency: "CNY")])
+        try db.exec("UPDATE assets SET strategy_group_id='ghost' WHERE key='FICT'")
+        try db.migrate()
+        XCTAssertEqual(try db.fetchAssets().first?.strategyGroupId, "default")
     }
 }

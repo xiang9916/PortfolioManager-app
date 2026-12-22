@@ -17,6 +17,7 @@ import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.QuarterlyReport
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.Snapshot
+import io.portfoliomanager.android.domain.StrategyGroup
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
 import org.junit.Assert.assertEquals
@@ -31,6 +32,8 @@ class PortfolioBackupCodecTest {
             currency = "CNY", initialBalance = 100.0, creditLimit = null, colorHex = "#607D8B",
             sortOrder = 0, archived = false, updatedAt = 1000L, deletedAt = null,
             cardTail = "0421",
+            note = "虚构账户备注",
+            dueDate = "2031-01-01",
         ),
         Account(
             id = 2, uuid = "account-uuid-2", name = "虚构卡", type = AccountType.CREDIT,
@@ -74,11 +77,16 @@ class PortfolioBackupCodecTest {
     )
 
     private fun fullBundle(): PortfolioBackupBundle = PortfolioBackupBundle(
+        strategyGroups = listOf(
+            StrategyGroup.defaultGroup(),
+            StrategyGroup(id = "growth", name = "虚构成长分组", icon = "chart", sortOrder = 1.0),
+        ),
         assets = listOf(
             Asset(
                 key = "MOCKUS", name = "虚构美股", ticker = "MOCKUS", market = AssetMarket.US,
                 assetClass = "equity", pool = Pool.OVERSEAS, currency = "USD", source = "test",
                 feeRate = 0.1, sortOrder = 2.0,
+                strategyGroupId = "growth",
             ),
             Asset(
                 key = "999001", name = "虚构境内基金", ticker = "999001.CN_FUND", market = AssetMarket.CN,
@@ -138,7 +146,7 @@ class PortfolioBackupCodecTest {
         val encoded = PortfolioBackupCodec.encode(original)
         val decoded = PortfolioBackupCodec.decode(encoded)
         assertEquals(original, decoded)
-        assertEquals(10, decoded.schemaVersion)
+        assertEquals(11, decoded.schemaVersion)
         assertEquals(2, decoded.accountsSize())
         assertEquals(2, decoded.categoriesSize())
         assertEquals(2, decoded.transactionsSize())
@@ -146,6 +154,10 @@ class PortfolioBackupCodecTest {
         assertEquals(original.holdings, decoded.holdings)
         assertTrue(decoded.ledgerExtension!!.accounts[0].includeInAssets)
         assertEquals(false, decoded.ledgerExtension!!.accounts[1].includeInAssets)
+        assertEquals("虚构账户备注", decoded.ledgerExtension!!.accounts[0].note)
+        assertEquals("2031-01-01", decoded.ledgerExtension!!.accounts[0].dueDate)
+        assertEquals("growth", decoded.assets[0].strategyGroupId)
+        assertEquals(StrategyGroup.DEFAULT_ID, decoded.assets[1].strategyGroupId)
     }
 
     private fun PortfolioBackupBundle.accountsSize() = ledgerExtension!!.accounts.size
@@ -153,20 +165,20 @@ class PortfolioBackupCodecTest {
     private fun PortfolioBackupBundle.transactionsSize() = ledgerExtension!!.transactions.size
 
     @Test
-    fun encodeExportsExactlyNineMacSchemaTablesAndTenTopLevelKeys() {
+    fun encodeExportsElevenMacSchemaTablesAndTopLevelKeys() {
         val bundle = fullBundle().copy(ledgerExtension = null)
         val root = SimpleJson.parse(PortfolioBackupCodec.encode(bundle)).obj()!!
         assertEquals(
             setOf(
-                "schema_version", "assets", "holdings", "snapshots", "income_periods",
+                "schema_version", "strategy_groups", "assets", "holdings", "snapshots", "income_periods",
                 "quarterly_reports", "fx_rates", "quotes", "dividends", "dividend_fetch_meta",
             ),
             root.entries.keys,
         )
-        assertEquals(10L, root.lng("schema_version"))
+        assertEquals(11L, root.lng("schema_version"))
         assertNull(root.entries["ledger_extension"])
         assertEquals(
-            setOf("key", "name", "ticker", "market", "asset_class", "pool", "currency", "source", "fee_rate", "sort_order"),
+            setOf("key", "name", "ticker", "market", "asset_class", "pool", "currency", "source", "fee_rate", "sort_order", "strategy_group_id"),
             root.arr("assets")!!.items[0].obj()!!.entries.keys,
         )
         assertEquals(
@@ -224,7 +236,7 @@ class PortfolioBackupCodecTest {
             setOf(
                 "id", "uuid", "name", "type", "currency", "initial_balance", "credit_limit",
                 "color_hex", "sort_order", "archived", "updated_at", "deleted_at", "card_tail",
-                "include_in_assets",
+                "include_in_assets", "note", "due_date",
             ),
             extension.arr("accounts")!!.items[0].obj()!!.entries.keys,
         )
@@ -335,6 +347,8 @@ class PortfolioBackupCodecTest {
         val extension = PortfolioBackupCodec.decode(legacyJson).ledgerExtension!!
         assertEquals("", extension.accounts.single().cardTail)
         assertTrue(extension.accounts.single().includeInAssets)
+        assertEquals("", extension.accounts.single().note)
+        assertEquals("", extension.accounts.single().dueDate)
         val category = extension.categories.single()
         assertEquals("#FFF9EB", category.cardBgHex)
         val tx = extension.transactions.single()

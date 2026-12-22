@@ -24,9 +24,12 @@ import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.QuarterlyReport
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.Snapshot
+import io.portfoliomanager.android.domain.StrategyGroup
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.domain.ValuationEngine
+import java.io.File
+import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 
@@ -40,7 +43,11 @@ data class AppSnapshot(
     val fxRates: List<FxRate>,
     val quotes: List<Quote>,
     val syncMeta: SyncMeta,
+    val strategyGroups: List<StrategyGroup> = emptyList(),
 )
+
+/** 兼容旧称：账本快照即 AppSnapshot。 */
+typealias LedgerSnapshot = AppSnapshot
 
 data class JsonImportReport(
     val assetsImported: Int,
@@ -121,6 +128,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             fxRates = readFxRates(db),
             quotes = readQuotes(db),
             syncMeta = syncMeta,
+            strategyGroups = readStrategyGroups(db),
         )
     }
 
@@ -228,7 +236,12 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
-            val normalized = normalizeAsset(asset)
+            val base = normalizeAsset(asset)
+            val normalized = base.copy(
+                strategyGroupId = base.strategyGroupId.takeIf {
+                    it == StrategyGroup.DEFAULT_ID || strategyGroupExists(db, it)
+                } ?: StrategyGroup.DEFAULT_ID,
+            )
             val assetId = upsertAssetRow(db, normalized)
             upsertHoldingRow(db, holding.copy(assetKey = normalized.key))
             if (quote != null) upsertQuoteRow(db, quote)
@@ -318,6 +331,217 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         }
     }
 
+    // ---- 策略分组与手动排序 ----
+
+    @Synchronized
+    override fun saveStrategyGroup(group: StrategyGroup) {
+        val id = group.id.trim()
+        require(id.isNotEmpty()) { "策略分组 id 不能为空" }
+        val name = group.name.trim()
+        require(name.isNotEmpty()) { "策略分组名称不能为空" }
+        val db = helper.writableDatabase
+        val prepared = if (id == StrategyGroup.DEFAULT_ID) {
+            StrategyGroup.defaultGroup()
+        } else {
+            val exists = strategyGroupExists(db, id)
+            val sortOrder = if (!exists && group.sortOrder == 0.0) {
+                nextCustomStrategyGroupSortOrder(db)
+            } else {
+                group.sortOrder
+            }
+            StrategyGroup(id, name, group.icon.ifBlank { StrategyGroup.DEFAULT_ICON }, sortOrder, false)
+        }
+        upsertStrategyGroupRow(db, prepared)
+    }
+
+    @Synchronized
+    override fun deleteStrategyGroup(id: String) {
+        val target = id.trim()
+        require(target.isNotEmpty() && target != StrategyGroup.DEFAULT_ID) { "默认策略分组不可删除" }
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(
+                "assets",
+                ContentValues().apply { put("strategy_group_id", StrategyGroup.DEFAULT_ID) },
+                "strategy_group_id = ?",
+                arrayOf(target),
+            )
+            db.delete("strategy_groups", "id = ?", arrayOf(target))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun reorderStrategyGroups(orderedIds: List<String>) {
+        val ids = orderedIds.map { it.trim() }.filter { it.isNotEmpty() && it != StrategyGroup.DEFAULT_ID }.distinct()
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            ids.forEachIndexed { index, id ->
+                db.update(
+                    "strategy_groups",
+                    ContentValues().apply { put("sort_order", index.toDouble()) },
+                    "id = ?",
+                    arrayOf(id),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun assignAssetsToStrategyGroup(assetKeys: List<String>, groupId: String) {
+        val target = groupId.trim()
+        require(target.isNotEmpty()) { "策略分组 id 不能为空" }
+        val db = helper.writableDatabase
+        require(target == StrategyGroup.DEFAULT_ID || strategyGroupExists(db, target)) { "未知策略分组: $target" }
+        if (assetKeys.isEmpty()) return
+        db.beginTransaction()
+        try {
+            for (key in assetKeys.distinct()) {
+                db.update(
+                    "assets",
+                    ContentValues().apply { put("strategy_group_id", target) },
+                    "key = ?",
+                    arrayOf(key),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun reorderAccounts(orderedAccountIds: List<Long>) {
+        val ids = orderedAccountIds.distinct()
+        if (ids.isEmpty()) return
+        val db = helper.writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            ids.forEachIndexed { index, id ->
+                db.update(
+                    "ledger_accounts",
+                    ContentValues().apply {
+                        put("sort_order", index)
+                        put("updated_at", now)
+                    },
+                    "id = ?",
+                    arrayOf(id.toString()),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun reorderAssets(orderedAssetKeys: List<String>) {
+        val keys = orderedAssetKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (keys.isEmpty()) return
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            keys.forEachIndexed { index, key ->
+                db.update(
+                    "assets",
+                    ContentValues().apply { put("sort_order", index.toDouble()) },
+                    "key = ?",
+                    arrayOf(key),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 仅导出双端共有的 7 张投资资产表（不含 Android 账本 / 快照 / 财务季报）。 */
+    @Synchronized
+    override fun exportAssetOnlyJson(): ByteArray {
+        val db = helper.readableDatabase
+        val bundle = PortfolioBackupBundle(
+            schemaVersion = PortfolioBackupCodec.SCHEMA_VERSION,
+            assets = readAssets(db),
+            holdings = readHoldings(db),
+            fxRates = readFxRates(db),
+            quotes = readQuotes(db),
+            dividends = readDividends(db),
+            dividendFetchMeta = readDividendFetchMeta(db),
+            strategyGroups = readStrategyGroups(db),
+        )
+        val deviceName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+        return PortfolioBackupCodec.encodeAssetOnlyJson(bundle, deviceName).toByteArray(Charsets.UTF_8)
+    }
+
+    /** 覆盖 7 张投资资产表；Android 账本、快照与财务季报保持不动。 */
+    @Synchronized
+    override fun overwriteAssetsFromSyncJson(bytes: ByteArray, createAutoBackup: Boolean): AssetSyncPreview {
+        require(bytes.isNotEmpty()) { "资产同步数据为空" }
+        val preview = PortfolioBackupCodec.inspectAssetOnlyJson(bytes)
+        val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+        val bundle = PortfolioBackupCodec.decode(text)
+        val groups = bundle.strategyGroups.map(::canonicalStrategyGroup)
+        val validGroupIds = groups.map { it.id }.toMutableSet().apply { add(StrategyGroup.DEFAULT_ID) }
+        if (createAutoBackup) writeAutoBackupBeforeSync()
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            for (table in listOf(
+                "holdings", "quotes", "dividends", "dividend_fetch_meta", "fx_rates", "assets", "strategy_groups",
+            )) {
+                db.delete(table, null, null)
+            }
+            for (group in groups) upsertStrategyGroupRow(db, group)
+            ensureDefaultStrategyGroup(db)
+            for (asset in bundle.assets) {
+                val assigned = asset.strategyGroupId.trim().takeIf { it in validGroupIds } ?: StrategyGroup.DEFAULT_ID
+                val normalized = normalizeAsset(asset).copy(strategyGroupId = assigned)
+                db.insertWithOnConflict("assets", null, assetValues(normalized), SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            for (holding in bundle.holdings) upsertHoldingRow(db, holding)
+            for (quote in bundle.quotes) upsertQuoteRow(db, quote)
+            for (rate in bundle.fxRates) upsertFxRateRow(db, rate)
+            for (dividend in bundle.dividends) upsertDividendRow(db, dividend)
+            for (meta in bundle.dividendFetchMeta) upsertDividendMetaRow(db, meta)
+            normalizeStrategyGroupAssignments(db)
+            db.setTransactionSuccessful()
+            return preview
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun writeAutoBackupBeforeSync() {
+        val dir = File(helper.appContext.filesDir, "auto_backups").apply { mkdirs() }
+        val existing = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") }?.map { it.name }?.toSet().orEmpty()
+        val stamp = Instant.now().toEpochMilli().toString().padStart(13, '0')
+        var suffix = 1
+        var name = "auto-backup-$stamp-${suffix.toString().padStart(4, '0')}.json"
+        while (name in existing) {
+            suffix++
+            name = "auto-backup-$stamp-${suffix.toString().padStart(4, '0')}.json"
+        }
+        val file = File(dir, name)
+        try {
+            file.writeBytes(exportBackupJson().toByteArray(Charsets.UTF_8))
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
+        dir.listFiles { entry -> entry.isFile && entry.name.endsWith(".json") }
+            ?.sortedByDescending { it.name }
+            ?.drop(10)
+            ?.forEach { it.delete() }
+    }
+
     @Synchronized
     override fun exportBackupJson(): String {
         val db = helper.readableDatabase
@@ -332,6 +556,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             quotes = readQuotes(db),
             dividends = readDividends(db),
             dividendFetchMeta = readDividendFetchMeta(db),
+            strategyGroups = readStrategyGroups(db),
             ledgerExtension = LedgerExtension(
                 ledgerSchemaVersion = LEDGER_SCHEMA_VERSION,
                 syncMeta = readSyncMeta(db),
@@ -360,19 +585,31 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         val quotes = dedupeBy(bundle.quotes) { it.symbol }
         val dividends = dedupeBy(bundle.dividends) { it.assetKey to it.exDate }
         val fetchMeta = dedupeBy(bundle.dividendFetchMeta) { it.assetKey }
+        val strategyGroups = dedupeBy(bundle.strategyGroups) { it.id.trim() }.filter { it.id.isNotBlank() }
 
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
             if (clearPortfolio) clearPortfolioTables(db)
             if (clearLedger) clearLedgerTables(db)
+            ensureDefaultStrategyGroup(db)
+            val validGroupIds = HashSet<String>().apply { add(StrategyGroup.DEFAULT_ID) }
+            for (group in strategyGroups) {
+                val normalized = canonicalStrategyGroup(group)
+                upsertStrategyGroupRow(db, normalized)
+                validGroupIds += normalized.id
+            }
 
             for (asset in assets) {
                 // 批量备份导入不消费资产 rowId，直接 upsert，省去逐条回查。
+                val normalizedAsset = normalizeAsset(asset).copy(
+                    strategyGroupId = asset.strategyGroupId.trim().takeIf { it in validGroupIds } ?: StrategyGroup.DEFAULT_ID,
+                )
                 db.insertWithOnConflict(
-                    "assets", null, assetValues(normalizeAsset(asset)), SQLiteDatabase.CONFLICT_REPLACE,
+                    "assets", null, assetValues(normalizedAsset), SQLiteDatabase.CONFLICT_REPLACE,
                 )
             }
+            normalizeStrategyGroupAssignments(db)
             for (holding in holdings) upsertHoldingRow(db, holding)
             for (snapshot in snapshots) upsertSnapshotRow(db, snapshot)
             for (period in incomePeriods) upsertIncomePeriodRow(db, period)
@@ -612,6 +849,8 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         )) {
             db.delete(table, null, null)
         }
+        db.delete("strategy_groups", "id != ?", arrayOf(StrategyGroup.DEFAULT_ID))
+        ensureDefaultStrategyGroup(db)
     }
 
     private fun clearLedgerTables(db: SQLiteDatabase) {
@@ -842,6 +1081,80 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
 
 }
 
+// ---- 策略分组 SQLite helpers ----
+
+private fun ensureDefaultStrategyGroup(db: SQLiteDatabase) {
+    db.execSQL(
+        "INSERT OR IGNORE INTO strategy_groups(id, name, icon, sort_order, is_default) " +
+            "VALUES ('default', '默认分组', 'folder', 999999, 1)",
+    )
+}
+
+private fun strategyGroupExists(db: SQLiteDatabase, id: String): Boolean =
+    db.query("strategy_groups", arrayOf("id"), "id = ?", arrayOf(id), null, null, null, "1")
+        .use { cursor -> cursor.moveToFirst() }
+
+private fun nextCustomStrategyGroupSortOrder(db: SQLiteDatabase): Double {
+    db.rawQuery("SELECT MAX(sort_order) FROM strategy_groups WHERE id != ?", arrayOf(StrategyGroup.DEFAULT_ID))
+        .use { cursor ->
+            if (!cursor.moveToFirst() || cursor.isNull(0)) return 0.0
+            return cursor.getDouble(0) + 1.0
+        }
+}
+
+private fun canonicalStrategyGroup(group: StrategyGroup): StrategyGroup {
+    val id = group.id.trim()
+    if (id == StrategyGroup.DEFAULT_ID) return StrategyGroup.defaultGroup()
+    return group.copy(
+        id = id,
+        name = group.name.trim().ifEmpty { id },
+        icon = group.icon.ifBlank { StrategyGroup.DEFAULT_ICON },
+        isDefault = false,
+    )
+}
+
+private fun strategyGroupValues(group: StrategyGroup): ContentValues = ContentValues().apply {
+    put("id", group.id)
+    put("name", group.name)
+    put("icon", group.icon)
+    put("sort_order", group.sortOrder)
+    put("is_default", if (group.isDefault || group.id == StrategyGroup.DEFAULT_ID) 1 else 0)
+}
+
+private fun upsertStrategyGroupRow(db: SQLiteDatabase, group: StrategyGroup) {
+    db.insertWithOnConflict("strategy_groups", null, strategyGroupValues(group), SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun normalizeStrategyGroupAssignments(db: SQLiteDatabase) {
+    ensureDefaultStrategyGroup(db)
+    db.execSQL(
+        "UPDATE assets SET strategy_group_id = 'default' " +
+            "WHERE strategy_group_id IS NULL OR TRIM(strategy_group_id) = '' " +
+            "OR strategy_group_id NOT IN (SELECT id FROM strategy_groups)",
+    )
+}
+
+private fun readStrategyGroups(db: SQLiteDatabase): List<StrategyGroup> {
+    val result = ArrayList<StrategyGroup>()
+    db.query(
+        "strategy_groups", null, null, null, null, null,
+        "is_default ASC, sort_order ASC, name ASC",
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            val id = cursor.getString(cursor.getColumnIndexOrThrow("id"))
+            result += StrategyGroup(
+                id = id,
+                name = cursor.getString(cursor.getColumnIndexOrThrow("name")),
+                icon = cursor.getStringOrNull("icon")?.takeIf { it.isNotBlank() } ?: StrategyGroup.DEFAULT_ICON,
+                sortOrder = cursor.getDouble(cursor.getColumnIndexOrThrow("sort_order")),
+                isDefault = cursor.getInt(cursor.getColumnIndexOrThrow("is_default")) != 0 ||
+                    id == StrategyGroup.DEFAULT_ID,
+            )
+        }
+    }
+    return result
+}
+
 // ---- SQLite read helpers ----
 
 private fun readSyncMeta(db: SQLiteDatabase): SyncMeta {
@@ -908,6 +1221,8 @@ private fun readAccounts(db: SQLiteDatabase): List<Account> {
                 deletedAt = cursor.getLongOrNull("deleted_at"),
                 cardTail = cursor.getStringOrNull("card_tail") ?: "",
                 includeInAssets = includeInAssets,
+                note = cursor.getStringOrNull("note") ?: "",
+                dueDate = cursor.getStringOrNull("due_date") ?: "",
             )
         }
     }
@@ -976,7 +1291,10 @@ private fun readTransactions(db: SQLiteDatabase): List<LedgerTransaction> {
 
 private fun readAssets(db: SQLiteDatabase): List<Asset> {
     val result = ArrayList<Asset>()
-    db.query("assets", null, null, null, null, null, "key ASC").use { cursor ->
+    db.query(
+        "assets", null, null, null, null, null,
+        "CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END, sort_order ASC, key ASC",
+    ).use { cursor ->
         while (cursor.moveToNext()) {
             val rawMarket = cursor.getStringOrNull("market")
             val market = rawMarket?.let { raw ->
@@ -996,6 +1314,8 @@ private fun readAssets(db: SQLiteDatabase): List<Asset> {
                 source = cursor.getStringOrNull("source"),
                 feeRate = cursor.getDoubleOrNull("fee_rate"),
                 sortOrder = cursor.getDoubleOrNull("sort_order"),
+                strategyGroupId = cursor.getStringOrNull("strategy_group_id")
+                    ?.takeIf { it.isNotBlank() } ?: StrategyGroup.DEFAULT_ID,
             )
         }
     }
@@ -1151,7 +1471,11 @@ private fun normalizeAsset(asset: Asset): Asset {
         marketRaw = asset.market?.name,
         currency = asset.currency,
     )
-    return asset.copy(market = identity.market, pool = identity.pool)
+    return asset.copy(
+        market = identity.market,
+        pool = identity.pool,
+        strategyGroupId = asset.strategyGroupId.trim().ifEmpty { StrategyGroup.DEFAULT_ID },
+    )
 }
 
 private fun upsertAssetRow(db: SQLiteDatabase, asset: Asset): Long {
@@ -1251,6 +1575,8 @@ private fun accountValues(account: Account): ContentValues = ContentValues().app
     if (account.deletedAt == null) putNull("deleted_at") else put("deleted_at", account.deletedAt)
     put("card_tail", account.cardTail)
     put("include_in_assets", if (account.includeInAssets) 1 else 0)
+    put("note", account.note)
+    put("due_date", account.dueDate)
 }
 
 private fun categoryValues(category: Category): ContentValues = ContentValues().apply {
@@ -1297,6 +1623,7 @@ private fun assetValues(asset: Asset): ContentValues = ContentValues().apply {
     if (asset.source == null) putNull("source") else put("source", asset.source)
     if (asset.feeRate == null) putNull("fee_rate") else put("fee_rate", asset.feeRate)
     if (asset.sortOrder == null) putNull("sort_order") else put("sort_order", asset.sortOrder)
+    put("strategy_group_id", asset.strategyGroupId.trim().ifEmpty { StrategyGroup.DEFAULT_ID })
 }
 
 private fun holdingValues(holding: Holding): ContentValues = ContentValues().apply {

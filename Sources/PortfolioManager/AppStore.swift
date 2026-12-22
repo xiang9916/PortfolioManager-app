@@ -114,9 +114,21 @@ public final class AppStore {
 
     // 模块2
     public var perspectives: [AssetPerspectiveRow] = []
+    public var strategyGroups: [StrategyGroup] = []
+    public var strategyGroupSummaries: [StrategyGroupSummary] = []
     /// 编辑草稿的唯一改动来源是 Core 的 `HoldingEditor`（有单测）；这里只暴露只读快照。
     private var editor = HoldingEditor()
     public var holdingDrafts: [String: HoldingDraft] { editor.drafts }
+
+    // 局域网扫码覆盖同步（ADR 0015）
+    public var showLanSyncSheet = false
+    public var lanSyncDirection: LanSyncDirection = .macToAndroid
+    public var lanSyncSession: LanSyncSessionInfo?
+    public var lanSyncStatus: String?
+    public var lanSyncError: String?
+    public var pendingLanSyncPreview: AssetSyncPreview?
+    @ObservationIgnored private var pendingLanSyncData: Data?
+    @ObservationIgnored private let lanSyncServer = LanSyncServer()
 
     // 能力4 财务分析 (重做: 逐季度底稿, 9 手动字段 + 派生行)
     /// 底稿本体与落盘节奏在 Core 的 `QuarterlyDesk`（有单测）；这里只暴露只读快照。
@@ -235,6 +247,8 @@ public final class AppStore {
             focusBoard = try repository.fetchFocusBoard(valuation: valuation)
             dividendSummary = try repository.fetchDividendSummary(valuation: valuation)
             perspectives = try repository.fetchAssetPerspectives(valuation: valuation)
+            strategyGroups = try repository.fetchStrategyGroups()
+            strategyGroupSummaries = try repository.fetchStrategyGroupSummaries(valuation: valuation)
             editor.seed(perspectives)
             fxRates = try db.fetchFxRates()
             desk.replaceAll(try repository.fetchQuarterlyReports())
@@ -425,7 +439,8 @@ public final class AppStore {
     /// Add a new asset target (with a zero holding so it shows up in 资产明细).
     /// 池不再由调用方传入：它由市场派生（Q27 删掉了手选池的入口）。
     public func addAsset(key: String, name: String, ticker: String?, market: AssetMarket?,
-                         assetClass: String, currency: String) {
+                         assetClass: String, currency: String,
+                         strategyGroupId: String = StrategyGroup.defaultId) {
         do {
             // New targets get sort_order = max+1 → appended at the end of the list.
             let nextOrder = ((try? db.fetchAssets())?.compactMap { $0.sortOrder }.max() ?? 0) + 1
@@ -434,7 +449,8 @@ public final class AppStore {
             let asset = Asset(key: key, name: name, ticker: ticker, market: identity.market,
                               assetClass: assetClass, pool: identity.pool,
                               currency: currency, source: "manual",
-                              sortOrder: nextOrder)
+                              sortOrder: nextOrder,
+                              strategyGroupId: strategyGroupId)
             try db.insertAsset(asset)
             try db.upsertHoldings([Holding(assetKey: key, quantity: 0, costBasis: 0,
                                            currency: currency,
@@ -443,6 +459,94 @@ public final class AppStore {
             statusMessage = "已添加 \(name)"
         } catch {
             statusMessage = "添加失败: \(error)"
+        }
+    }
+
+    // MARK: 策略分组管理（ADR 0014）
+
+    public func createStrategyGroup(name: String, icon: String = "folder") {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let customGroups = strategyGroups.filter { !$0.isDefault }
+        let nextOrder = (customGroups.map(\.sortOrder).max() ?? -1) + 1
+        let group = StrategyGroup(
+            id: UUID().uuidString.lowercased(),
+            name: trimmed,
+            icon: icon,
+            sortOrder: nextOrder,
+            isDefault: false
+        )
+        upsertStrategyGroup(group)
+    }
+
+    public func upsertStrategyGroup(_ group: StrategyGroup) {
+        do {
+            try repository.upsertStrategyGroup(group)
+            loadAll()
+            statusMessage = "已保存策略分组「\(group.name)」"
+        } catch {
+            statusMessage = "保存策略分组失败: \(error)"
+        }
+    }
+
+    public func deleteStrategyGroup(id: String) {
+        guard id != StrategyGroup.defaultId else { return }
+        do {
+            try repository.deleteStrategyGroup(id: id)
+            loadAll()
+            statusMessage = "已删除策略分组，组内标的已移回默认分组"
+        } catch {
+            statusMessage = "删除策略分组失败: \(error)"
+        }
+    }
+
+    public func reorderStrategyGroups(ids: [String]) {
+        do {
+            try repository.reorderStrategyGroups(ids: ids)
+            loadAll()
+        } catch {
+            statusMessage = "保存分组排序失败: \(error)"
+        }
+    }
+
+    public func assignAssetsToStrategyGroup(assetKeys: [String], groupId: String) {
+        guard !assetKeys.isEmpty else { return }
+        do {
+            try repository.assignAssetsToStrategyGroup(assetKeys: assetKeys, groupId: groupId)
+            let drafts = editor.drafts
+            loadAll()
+            editor.restore(drafts)
+            statusMessage = "已更新策略分组归属"
+        } catch {
+            statusMessage = "更新策略分组失败: \(error)"
+        }
+    }
+
+    public func moveAssetsInGroup(groupId: String, from source: IndexSet, to destination: Int) {
+        guard let summary = strategyGroupSummaries.first(where: { $0.id == groupId }) else { return }
+        var groupRows = summary.assets
+        groupRows.move(fromOffsets: source, toOffset: destination)
+        let movedKeys = Set(groupRows.map(\.assetKey))
+        var merged: [String] = []
+        var inserted = false
+        for row in perspectives {
+            if movedKeys.contains(row.assetKey) {
+                if !inserted {
+                    merged.append(contentsOf: groupRows.map(\.assetKey))
+                    inserted = true
+                }
+            } else {
+                merged.append(row.assetKey)
+            }
+        }
+        if !inserted { merged.append(contentsOf: groupRows.map(\.assetKey)) }
+        do {
+            try db.updateAssetSortOrders(merged.enumerated().map { ($0.element, Double($0.offset)) })
+            let drafts = editor.drafts
+            loadAll()
+            editor.restore(drafts)
+        } catch {
+            statusMessage = "保存排序失败: \(error)"
         }
     }
 
@@ -767,6 +871,68 @@ public final class AppStore {
             } catch {
                 statusMessage = "导入备份失败: \(error)"
             }
+        }
+    }
+
+    // MARK: 局域网扫码覆盖同步（ADR 0015）
+
+    public func startLanSync(direction: LanSyncDirection) {
+        lanSyncDirection = direction
+        lanSyncError = nil
+        pendingLanSyncPreview = nil
+        pendingLanSyncData = nil
+        let bm = BackupManager(db: db, backupDir: env.backupsURL)
+        do {
+            let info = try lanSyncServer.start(
+                direction: direction,
+                payloadProvider: {
+                    try bm.exportAssetOnlyJSON()
+                },
+                onReceivePayload: { [weak self] preview, data in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.pendingLanSyncPreview = preview
+                        self.pendingLanSyncData = data
+                        self.lanSyncStatus = "已收到来自「\(preview.deviceName)」的资产数据，请确认覆盖"
+                    }
+                }
+            )
+            lanSyncSession = info
+            lanSyncStatus = direction == .macToAndroid
+                ? "等待 Android 扫码拉取本机资产数据…"
+                : "等待 Android 扫码推送资产数据到本机…"
+        } catch {
+            lanSyncSession = nil
+            lanSyncError = "启动局域网服务失败：\(error.localizedDescription)"
+        }
+    }
+
+    public func stopLanSync() {
+        lanSyncServer.stop()
+        lanSyncSession = nil
+        lanSyncStatus = nil
+        lanSyncError = nil
+        pendingLanSyncPreview = nil
+        pendingLanSyncData = nil
+    }
+
+    public func rejectLanSyncImport() {
+        pendingLanSyncPreview = nil
+        pendingLanSyncData = nil
+        lanSyncStatus = "已忽略该次推送，继续等待 Android 扫码…"
+    }
+
+    public func confirmLanSyncImport() {
+        guard let data = pendingLanSyncData else { return }
+        let bm = BackupManager(db: db, backupDir: env.backupsURL)
+        do {
+            let summary = try bm.importAssetOnlyJSON(data, autoBackup: true)
+            stopLanSync()
+            showLanSyncSheet = false
+            loadAll()
+            statusMessage = "局域网同步完成：已覆盖 \(summary.holdingCount) 条持仓、\(summary.strategyGroupCount) 个策略分组（已自动备份）"
+        } catch {
+            lanSyncError = "覆盖导入失败：\(error.localizedDescription)"
         }
     }
 }

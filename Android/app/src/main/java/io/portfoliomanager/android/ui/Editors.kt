@@ -51,6 +51,7 @@ import io.portfoliomanager.android.domain.DefaultCatalog
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.PositionValuation
 import io.portfoliomanager.android.domain.Quote
+import io.portfoliomanager.android.domain.StrategyGroup
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import io.portfoliomanager.android.ui.theme.parseHexColor
 import java.time.LocalDate
@@ -124,22 +125,35 @@ private fun sanitizeSignedDecimal(raw: String): String {
     return if (negative) "-$body" else body
 }
 
-/** 新建 / 编辑资金或信用账户弹窗。 */
+/** 新建 / 编辑资金、信用、应收或应付账户弹窗。 */
 @Composable
 fun AccountEditorDialog(
     existing: Account?,
     nextSortOrder: Int,
+    defaultType: AccountType = AccountType.CASH,
     onDismiss: () -> Unit,
     onSave: (Account) -> Unit,
     onDelete: (Account) -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
-    var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
-    var type by remember(existing) { mutableStateOf(existing?.type ?: AccountType.CASH) }
+    var name by remember(existing, defaultType) { mutableStateOf(existing?.name ?: "") }
+    var type by remember(existing, defaultType) { mutableStateOf(existing?.type ?: defaultType) }
     var currency by remember(existing) { mutableStateOf(existing?.currency ?: "CNY") }
-    var initialBalanceText by remember(existing) { mutableStateOf(existing?.initialBalance?.let(::plainNumber) ?: "0") }
+    val initialDisplayAmount = remember(existing) {
+        val raw = existing?.initialBalance
+        if (raw == null) {
+            "0"
+        } else if (existing.type == AccountType.PAYABLE) {
+            plainNumber(kotlin.math.abs(raw))
+        } else {
+            plainNumber(raw)
+        }
+    }
+    var initialBalanceText by remember(existing) { mutableStateOf(initialDisplayAmount) }
     var creditLimitText by remember(existing) { mutableStateOf(existing?.creditLimit?.let(::plainNumber) ?: "") }
     var cardTail by remember(existing) { mutableStateOf(existing?.cardTail ?: "") }
+    var note by remember(existing) { mutableStateOf(existing?.note ?: "") }
+    var dueDate by remember(existing) { mutableStateOf(existing?.dueDate ?: "") }
     var colorHex by remember(existing) { mutableStateOf(existing?.colorHex ?: ACCOUNT_SWATCHES.first()) }
     var archived by remember(existing) { mutableStateOf(existing?.archived ?: false) }
     var includeInAssets by remember(existing) { mutableStateOf(existing?.includeInAssets ?: true) }
@@ -152,10 +166,15 @@ fun AccountEditorDialog(
             error = "请填写账户名称"
             return
         }
-        val balance = if (initialBalanceText.trim().isEmpty()) 0.0 else initialBalanceText.trim().toDoubleOrNull()
-        if (balance == null || !balance.isFinite()) {
-            error = "初始余额格式不正确"
+        val parsedBalance = if (initialBalanceText.trim().isEmpty()) 0.0 else initialBalanceText.trim().toDoubleOrNull()
+        if (parsedBalance == null || !parsedBalance.isFinite()) {
+            error = "初始金额格式不正确"
             return
+        }
+        val storedBalance = if (type == AccountType.PAYABLE) {
+            -kotlin.math.abs(parsedBalance)
+        } else {
+            parsedBalance
         }
         val limit: Double? = if (type == AccountType.CREDIT && creditLimitText.trim().isNotEmpty()) {
             creditLimitText.trim().toDoubleOrNull()
@@ -172,7 +191,7 @@ fun AccountEditorDialog(
             name = trimmedName,
             type = type,
             currency = currency,
-            initialBalance = balance,
+            initialBalance = storedBalance,
             creditLimit = limit,
             colorHex = colorHex,
             sortOrder = existing?.sortOrder ?: nextSortOrder,
@@ -181,6 +200,8 @@ fun AccountEditorDialog(
             deletedAt = null,
             cardTail = cardTail.trim(),
             includeInAssets = includeInAssets,
+            note = note.trim(),
+            dueDate = dueDate.trim(),
         )
         error = null
         onSave(created)
@@ -216,20 +237,48 @@ fun AccountEditorDialog(
             },
             onSelect = { currency = it },
         )
+        val balanceLabel = when (type) {
+            AccountType.RECEIVABLE -> "初始应收金额（${currency}）"
+            AccountType.PAYABLE -> "初始应付欠款（${currency}）"
+            else -> "初始余额（${currency}）"
+        }
+        val balanceHint = when (type) {
+            AccountType.RECEIVABLE -> "填写正数表示对方当前欠我的金额；转入增加、转出收回"
+            AccountType.PAYABLE -> "填写正数表示我当前欠对方的金额；转入归还、转出或记支出增加欠款"
+            AccountType.CREDIT -> "信用卡可填负数表示已欠款"
+            else -> null
+        }
         LedgerTextField(
             value = initialBalanceText,
-            onValueChange = { initialBalanceText = sanitizeSignedDecimal(it) },
-            label = "初始余额（${currency}）",
+            onValueChange = {
+                initialBalanceText = if (type == AccountType.PAYABLE) sanitizeDecimalInput(it) else sanitizeSignedDecimal(it)
+            },
+            label = balanceLabel,
             placeholder = "0",
             keyboardType = KeyboardType.Decimal,
-            supportingText = "信用卡可填负数表示已欠款",
+            supportingText = balanceHint,
         )
-        LedgerTextField(
-            value = cardTail,
-            onValueChange = { cardTail = it.filter { ch -> ch.isLetterOrDigit() }.take(8) },
-            label = "尾号 / 简标（可选）",
-            placeholder = "例如 8888",
-        )
+        if (type == AccountType.RECEIVABLE || type == AccountType.PAYABLE) {
+            LedgerTextField(
+                value = dueDate,
+                onValueChange = { dueDate = it.take(16) },
+                label = "约定日期 / 到期日（可选）",
+                placeholder = "例如 2027-01-31",
+            )
+            LedgerTextField(
+                value = note,
+                onValueChange = { note = it.take(120) },
+                label = "备注（可选）",
+                placeholder = "例如：差旅报销、朋友借款等",
+            )
+        } else {
+            LedgerTextField(
+                value = cardTail,
+                onValueChange = { cardTail = it.filter { ch -> ch.isLetterOrDigit() }.take(8) },
+                label = "尾号 / 简标（可选）",
+                placeholder = "例如 8888",
+            )
+        }
         if (type == AccountType.CREDIT) {
             LedgerTextField(
                 value = creditLimitText,
@@ -279,11 +328,21 @@ fun AccountEditorDialog(
             }
             Switch(checked = archived, onCheckedChange = { archived = it })
         }
+        val isLiability = type == AccountType.CREDIT || type == AccountType.PAYABLE
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("计入总资产", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = theme.inkPrimary)
                 Text(
-                    text = "关闭后仍单独计算该账户余额，但不计入总资产与净资产。",
+                    if (isLiability) "计入总负债" else "计入总资产",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = theme.inkPrimary,
+                )
+                Text(
+                    text = if (isLiability) {
+                        "关闭后仍单独计算该账户欠款，但不计入总负债与净资产。"
+                    } else {
+                        "关闭后仍单独计算该账户余额，但不计入总资产与净资产。"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = theme.textMuted,
                 )
@@ -315,6 +374,7 @@ fun HoldingEditorDialog(
     existing: PositionValuation?,
     asset: Asset?,
     holding: Holding?,
+    strategyGroups: List<StrategyGroup> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (Asset, Holding, Quote?) -> Unit,
     onDelete: (String) -> Unit,
@@ -326,6 +386,9 @@ fun HoldingEditorDialog(
     var code by remember(existing) { mutableStateOf(existing?.assetKey ?: "") }
     var name by remember(existing) { mutableStateOf(asset?.name ?: "") }
     var marketOverride by remember(existing) { mutableStateOf(asset?.market?.name) }
+    var strategyGroupId by remember(existing, asset) {
+        mutableStateOf(asset?.strategyGroupId?.takeIf { it.isNotBlank() } ?: StrategyGroup.DEFAULT_ID)
+    }
     var currencyTouched by remember(existing) { mutableStateOf(editing) }
     var currency by remember(existing) { mutableStateOf(holding?.currency ?: asset?.currency ?: "CNY") }
     var quantityText by remember(existing) { mutableStateOf(holding?.quantity?.let(::plainNumber) ?: "") }
@@ -383,6 +446,7 @@ fun HoldingEditorDialog(
             source = asset?.source,
             feeRate = asset?.feeRate,
             sortOrder = asset?.sortOrder,
+            strategyGroupId = strategyGroupId,
         )
         val preparedHolding = Holding(
             id = holding?.id,
@@ -501,6 +565,15 @@ fun HoldingEditorDialog(
             label = "名称",
             placeholder = "例如 测试指数ETF",
         )
+        if (strategyGroups.isNotEmpty()) {
+            PickerField(
+                label = "所属策略分组",
+                options = strategyGroups.map { it.id },
+                selected = strategyGroupId,
+                optionLabel = { id -> strategyGroups.firstOrNull { it.id == id }?.name ?: "默认分组" },
+                onSelect = { strategyGroupId = it },
+            )
+        }
         PickerField(
             label = "市场（可选覆盖）",
             options = marketOptions,

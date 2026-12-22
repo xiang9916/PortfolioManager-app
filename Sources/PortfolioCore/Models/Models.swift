@@ -21,15 +21,41 @@ public struct Asset: Codable, Identifiable, Hashable {
     public let feeRate: Double?
     /// 手动排序序号 (资产明细拖动排序); nil = 尚未参与排序.
     public let sortOrder: Double?
+    /// 策略分组归属（ADR 0014）。默认归入系统内置的默认分组。
+    public var strategyGroupId: String
 
     public init(id: Int64? = nil, key: String, name: String, ticker: String? = nil,
                 market: AssetMarket? = nil, assetClass: String? = nil, pool: Pool,
                 currency: String = "CNY", source: String? = nil, feeRate: Double? = nil,
-                sortOrder: Double? = nil) {
+                sortOrder: Double? = nil,
+                strategyGroupId: String = StrategyGroup.defaultId) {
         self.id = id; self.key = key; self.name = name; self.ticker = ticker
         self.market = market; self.assetClass = assetClass; self.pool = pool
         self.currency = currency; self.source = source; self.feeRate = feeRate
         self.sortOrder = sortOrder
+        self.strategyGroupId = strategyGroupId.isEmpty ? StrategyGroup.defaultId : strategyGroupId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, key, name, ticker, market, assetClass, pool, currency,
+             source, feeRate, sortOrder, strategyGroupId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id)
+        key = try c.decode(String.self, forKey: .key)
+        name = try c.decode(String.self, forKey: .name)
+        ticker = try c.decodeIfPresent(String.self, forKey: .ticker)
+        market = try c.decodeIfPresent(AssetMarket.self, forKey: .market)
+        assetClass = try c.decodeIfPresent(String.self, forKey: .assetClass)
+        pool = try c.decode(Pool.self, forKey: .pool)
+        currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "CNY"
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        feeRate = try c.decodeIfPresent(Double.self, forKey: .feeRate)
+        sortOrder = try c.decodeIfPresent(Double.self, forKey: .sortOrder)
+        let group = try c.decodeIfPresent(String.self, forKey: .strategyGroupId)
+        strategyGroupId = (group?.isEmpty ?? true) ? StrategyGroup.defaultId : group!
     }
 }
 

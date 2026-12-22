@@ -49,8 +49,8 @@ android {
         applicationId = "io.portfoliomanager.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 80003
-        versionName = (project.findProperty("versionName") as String?) ?: "0.8-alpha.3"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 80004
+        versionName = (project.findProperty("versionName") as String?) ?: "0.8-alpha.4"
     }
 
     signingConfigs {
@@ -90,6 +90,10 @@ android {
     buildFeatures {
         compose = true
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 // 对齐本机 Gradle 缓存；只提升传递依赖版本，不引入新的重量级库。
@@ -119,5 +123,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core:1.7.6")
     implementation("androidx.compose.material3:material3:1.3.1")
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

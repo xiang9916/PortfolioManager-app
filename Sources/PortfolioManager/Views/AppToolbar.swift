@@ -30,6 +30,13 @@ struct GlobalToolbarContent: ToolbarContent {
             .help(store.hideNumbers ? "已隐藏数字，点击恢复显示" : "隐藏所有数字（隐私）")
 
             Button {
+                store.showLanSyncSheet = true
+            } label: {
+                Label("局域网同步", systemImage: "qrcode")
+            }
+            .help("同一局域网下与 Android 扫码双向覆盖投资资产数据")
+
+            Button {
                 presentExportPanel(store)
             } label: {
                 Label("导出备份", systemImage: "square.and.arrow.up")

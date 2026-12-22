@@ -19,6 +19,7 @@ public struct AddAssetSheet: View {
     @State private var autoFilledMarket: AssetMarket? = nil
     @State private var assetClass = "us_equity"
     @State private var currency = "USD"
+    @State private var strategyGroupId = StrategyGroup.defaultId
     @State private var validating = false
     @State private var validationMessage = ""
 
@@ -46,6 +47,13 @@ public struct AddAssetSheet: View {
                 }
                 Picker("币种", selection: $currency) {
                     ForEach(AppStore.currencyOptions, id: \.self) { c in Text(c).tag(c) }
+                }
+                if !store.strategyGroups.isEmpty {
+                    Picker("策略分组", selection: $strategyGroupId) {
+                        ForEach(store.strategyGroups) { grp in
+                            Text(grp.name).tag(grp.id)
+                        }
+                    }
                 }
             }
             HStack(spacing: 8) {
@@ -101,7 +109,8 @@ public struct AddAssetSheet: View {
         store.addAsset(key: canonical, name: name.trimmingCharacters(in: .whitespaces),
                        ticker: canonical,
                        market: market,
-                       assetClass: assetClass, currency: currency)
+                       assetClass: assetClass, currency: currency,
+                       strategyGroupId: strategyGroupId)
         dismiss()
     }
 }

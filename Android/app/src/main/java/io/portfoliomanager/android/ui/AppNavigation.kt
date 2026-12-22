@@ -107,6 +107,7 @@ fun AppNavigation(
     val state by viewModel.state.collectAsState()
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     var calculatorRequest by remember { mutableStateOf<CalculatorEntryRequest?>(null) }
+    var showLanSync by remember { mutableStateOf(false) }
     var csvReport by remember { mutableStateOf<CsvImportReport?>(null) }
     var xlsxReport by remember { mutableStateOf<XlsxImportReport?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -169,6 +170,14 @@ fun AppNavigation(
                     onTransfer = { transaction, onDone ->
                         viewModel.saveTransaction(transaction) { result -> onDone(result.isSuccess) }
                     },
+                    onReorderAccounts = { ids -> viewModel.reorderAccounts(ids) },
+                    onReorderAssets = { keys -> viewModel.reorderAssets(keys) },
+                    onSaveStrategyGroup = { group -> viewModel.saveStrategyGroup(group) },
+                    onDeleteStrategyGroup = { id -> viewModel.deleteStrategyGroup(id) },
+                    onReorderStrategyGroups = { ids -> viewModel.reorderStrategyGroups(ids) },
+                    onAssignAssetsToStrategyGroup = { keys, groupId ->
+                        viewModel.assignAssetsToStrategyGroup(keys, groupId)
+                    },
                 )
                 2 -> DetailsScreen(
                     state = state,
@@ -190,6 +199,7 @@ fun AppNavigation(
                     },
                     onRefreshFx = { viewModel.refreshFxRatesOnline() },
                     onSelectTheme = { themeId -> viewModel.setThemePreset(themeId) },
+                    onOpenLanSync = { showLanSync = true },
                 )
             }
         }
@@ -215,6 +225,17 @@ fun AppNavigation(
                 .navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = 84.dp),
             snackbar = { data -> LedgerSnackbar(data) },
+        )
+    }
+
+    if (showLanSync) {
+        LanSyncDialog(
+            state = state,
+            onParseQr = { raw -> viewModel.parseLanSyncQr(raw) },
+            onFetchPreview = { payload, cb -> viewModel.fetchLanSyncPreview(payload, cb) },
+            onConfirmOverwrite = { cb -> viewModel.confirmLanSyncOverwriteFromMac(cb) },
+            onPushToMac = { payload, cb -> viewModel.pushLanSyncToMac(payload, cb) },
+            onDismiss = { showLanSync = false },
         )
     }
 

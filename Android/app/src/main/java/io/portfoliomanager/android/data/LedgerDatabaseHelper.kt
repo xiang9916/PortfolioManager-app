@@ -16,6 +16,8 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
     null,
     DB_VERSION,
 ) {
+    internal val appContext: Context = context.applicationContext ?: context
+
     override fun onCreate(db: SQLiteDatabase) {
         for (statement in CREATE_STATEMENTS) db.execSQL(statement)
         seedDefaults(db)
@@ -24,6 +26,17 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) migrateToV2(db)
         if (oldVersion < 3) migrateToV3(db)
+        if (oldVersion < 4) migrateToV4(db)
+    }
+
+    /** v3 -> v4：策略分组、资产分组归属、账户备注/到期日；幂等可重复执行。 */
+    private fun migrateToV4(db: SQLiteDatabase) {
+        LedgerSchemaMigrator.migrateToV4(object : SchemaMigrationPort {
+            override fun execSql(sql: String) = db.execSQL(sql)
+            override fun tableExists(table: String): Boolean = this@LedgerDatabaseHelper.tableExists(db, table)
+            override fun columnExists(table: String, column: String): Boolean =
+                this@LedgerDatabaseHelper.columnExists(db, table, column)
+        })
     }
 
     /** v1 -> v2：逐列检查后补列，旧数据无损保留；可重复执行。 */
@@ -69,6 +82,10 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     private fun seedDefaults(db: SQLiteDatabase) {
         val now = System.currentTimeMillis()
+        db.execSQL(
+            "INSERT OR IGNORE INTO strategy_groups(id, name, icon, sort_order, is_default) " +
+                "VALUES ('default', '默认分组', 'folder', 999999, 1)",
+        )
         for (preset in DefaultCatalog.categories) {
             val values = ContentValues().apply {
                 put("uuid", UUID.randomUUID().toString())
@@ -98,6 +115,8 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 put("sort_order", index)
                 put("archived", 0)
                 put("include_in_assets", 1)
+                put("note", "")
+                put("due_date", "")
                 put("updated_at", now)
                 putNull("deleted_at")
             }
@@ -129,7 +148,7 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME: String = "portfolio_ledger.db"
-        const val DB_VERSION: Int = 3
+        const val DB_VERSION: Int = 4
         const val DATABASE_NAME: String = DB_NAME
         const val DATABASE_VERSION: Int = DB_VERSION
 
@@ -152,9 +171,11 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 currency TEXT NOT NULL DEFAULT 'CNY',
                 source TEXT,
                 fee_rate REAL,
-                sort_order REAL
+                sort_order REAL,
+                strategy_group_id TEXT NOT NULL DEFAULT 'default'
             )
             """.trimIndent(),
+            LedgerSchemaMigrator.STRATEGY_GROUPS_TABLE,
             """
             CREATE TABLE IF NOT EXISTS holdings (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -252,6 +273,8 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 archived INTEGER NOT NULL DEFAULT 0,
                 include_in_assets INTEGER NOT NULL DEFAULT 1,
+                note TEXT NOT NULL DEFAULT '',
+                due_date TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 deleted_at INTEGER
             )

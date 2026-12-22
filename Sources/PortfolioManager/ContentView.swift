@@ -59,6 +59,12 @@ struct ContentView: View {
         )) {
             ImportOptionsSheet(store: store)
         }
+        .sheet(isPresented: Binding(
+            get: { store.showLanSyncSheet },
+            set: { store.showLanSyncSheet = $0 }
+        )) {
+            LanSyncSheet(store: store)
+        }
         .overlay(alignment: .bottomTrailing) {
             Group {
                 if selectedTab == .overview {

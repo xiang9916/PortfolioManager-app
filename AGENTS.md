@@ -6,7 +6,7 @@
 
 ## 0. 现状速览
 - 原生 macOS (SwiftUI) + Android (Jetpack Compose) 个人投资组合与离线账本 App。
-- 当前版本 **v0.8-alpha.3**（macOS 版本号在 `scripts/Info.plist`，Android 版本号在 `Android/app/build.gradle.kts`，两者同步推进）；Schema **v10**（Android 本地 SQLite 账本 v3）；LicenseRef-MITNC-1.0；作者 xiang9916。
+- 当前版本 **v0.8-alpha.4**（macOS 版本号在 `scripts/Info.plist`，Android 版本号在 `Android/app/build.gradle.kts`，两者同步推进）；Schema **v11**（Android 本地 SQLite 账本 v4）；LicenseRef-MITNC-1.0；作者 xiang9916。
 - 线上双远端同步：GitHub `origin` = `xiang9916/PortfolioManager-app`、Gitee `gitee` = `xiang9916/PortfolioManager-app`，代码、tag 与 Release 附件（macOS DMG + Android APK）双向保持一致。
 - git 仓库根 = 本文件所在目录；父目录本身不是 git 仓库（勿在父目录里跑 git 命令）。
 
@@ -162,8 +162,8 @@ pm-cli (headless CLI) 复用 PortfolioCore
 - 股息税率锚定同一个市场结论（`DividendTax.rate(market:)`），JP/SG 未配置 → nil。
 
 ## 7. 测试
-- macOS Swift：`swift test --disable-sandbox` → **214 个用例全绿**（其中 2 个联网用例按设计跳过，需 `PM_LIVE_TESTS=1`）。
-- Android Kotlin：`bash Android/scripts/build_apk.sh testDebugUnitTest` → **100 个用例全绿**（13 个测试套件）。
+- macOS Swift：`swift test --disable-sandbox` → **230 个用例全绿**（其中 2 个联网用例按设计跳过，需 `PM_LIVE_TESTS=1`）。
+- Android Kotlin：`bash Android/scripts/build_apk.sh testDebugUnitTest` → **135 个用例全绿**（17 个测试套件）。
 - Python 优化器：`Optimizer/tests/` 全量回归测试。
 - fixture 一律虚构；季度指标期望值由 compute 生成后固化。**改版前先跑全量测试。**
 

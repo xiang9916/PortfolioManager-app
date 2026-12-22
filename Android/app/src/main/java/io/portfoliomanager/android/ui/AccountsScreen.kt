@@ -13,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,13 +37,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -54,6 +61,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -63,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import io.portfoliomanager.android.data.market.AssetLookupResult
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.AccountBalance
@@ -74,10 +85,20 @@ import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.PositionValuation
 import io.portfoliomanager.android.domain.Quote
+import io.portfoliomanager.android.domain.StrategyGroup
 import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 
-private data class AccountEditorTarget(val account: Account?)
+private data class AccountEditorTarget(
+    val account: Account?,
+    val defaultType: AccountType = AccountType.CASH,
+)
+
+private enum class InvestViewMode(val label: String) {
+    BY_STRATEGY("按策略分组"),
+    BY_MARKET("按地区市场"),
+    FLAT("平铺展示"),
+}
 
 private data class HoldingEditorTarget(
     val existing: PositionValuation?,
@@ -111,6 +132,12 @@ fun AccountsScreen(
     onSaveFxRate: (String, Double, String) -> Unit,
     onRefreshFx: () -> Unit = {},
     onTransfer: (LedgerTransaction, (Boolean) -> Unit) -> Unit,
+    onReorderAccounts: (List<Long>) -> Unit = {},
+    onReorderAssets: (List<String>) -> Unit = {},
+    onSaveStrategyGroup: (StrategyGroup) -> Unit = {},
+    onDeleteStrategyGroup: (String) -> Unit = {},
+    onReorderStrategyGroups: (List<String>) -> Unit = {},
+    onAssignAssetsToStrategyGroup: (List<String>, String) -> Unit = { _, _ -> },
 ) {
     val theme = LocalLedgerTheme.current
     var showCurrencyPicker by remember { mutableStateOf(false) }
@@ -120,16 +147,31 @@ fun AccountsScreen(
     var quoteEditor by remember { mutableStateOf<QuoteEditorTarget?>(null) }
     var showFxDialog by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
+    var showGroupManager by remember { mutableStateOf(false) }
+    var showStrategyAssign by remember { mutableStateOf(false) }
+    var showCreateStrategyGroup by remember { mutableStateOf(false) }
+
+    var investExpanded by rememberSaveable { mutableStateOf(true) }
     var fundsExpanded by rememberSaveable { mutableStateOf(true) }
     var creditExpanded by rememberSaveable { mutableStateOf(false) }
-    var investExpanded by rememberSaveable { mutableStateOf(false) }
+    var receivableExpanded by rememberSaveable { mutableStateOf(false) }
+    var payableExpanded by rememberSaveable { mutableStateOf(false) }
+    var investViewModeName by rememberSaveable { mutableStateOf(InvestViewMode.BY_STRATEGY.name) }
+    val investViewMode = InvestViewMode.entries.firstOrNull { it.name == investViewModeName } ?: InvestViewMode.BY_STRATEGY
     var marketFilterName by rememberSaveable { mutableStateOf<String?>(null) }
     val marketFilter: AssetMarket? = marketFilterName?.let { name -> AssetMarket.entries.firstOrNull { it.name == name } }
+    val collapsedStrategyGroups = remember { mutableStateMapOf<String, Boolean>() }
 
     val valuation = state.portfolioValuation
     val activeAccounts = state.activeAccounts
-    val fundingAccounts = remember(activeAccounts) { activeAccounts.filter { it.type != AccountType.CREDIT } }
+    val fundingAccounts = remember(activeAccounts) {
+        activeAccounts.filter {
+            it.type != AccountType.CREDIT && it.type != AccountType.RECEIVABLE && it.type != AccountType.PAYABLE
+        }
+    }
     val creditAccounts = remember(activeAccounts) { activeAccounts.filter { it.type == AccountType.CREDIT } }
+    val receivableAccounts = remember(activeAccounts) { activeAccounts.filter { it.type == AccountType.RECEIVABLE } }
+    val payableAccounts = remember(activeAccounts) { activeAccounts.filter { it.type == AccountType.PAYABLE } }
     val balancesById = remember(state.accountBalances) {
         state.accountBalances.accounts.associateBy { it.account.id }
     }
@@ -139,9 +181,28 @@ fun AccountsScreen(
     val creditDebtCny = remember(creditAccounts, balancesById) {
         creditAccounts.sumOf { balancesById[it.id]?.outstandingDebtCny ?: 0.0 }
     }
+    val receivableTotalCny = remember(receivableAccounts, balancesById) {
+        receivableAccounts.sumOf { balancesById[it.id]?.balanceCny ?: 0.0 }
+    }
+    val payableDebtCny = remember(payableAccounts, balancesById) {
+        payableAccounts.sumOf { balancesById[it.id]?.outstandingDebtCny ?: 0.0 }
+    }
     val nextSortOrder = remember(state.snapshot.accounts) { (state.snapshot.accounts.maxOfOrNull { it.sortOrder } ?: 0) + 1 }
     val masked = state.privacyMasked
 
+    val strategyGroups = remember(state.strategyGroups) {
+        if (state.strategyGroups.isEmpty()) {
+            listOf(StrategyGroup.defaultGroup())
+        } else {
+            state.strategyGroups.sortedWith(compareBy<StrategyGroup> { it.isDefault }.thenBy { it.sortOrder }.thenBy { it.name })
+        }
+    }
+    val sortedPositions = remember(valuation.positions) {
+        valuation.positions.sortedWith(compareBy<PositionValuation> { it.sortOrder }.thenByDescending { it.marketValueCny })
+    }
+    val assetCountByGroup = remember(sortedPositions) {
+        sortedPositions.groupingBy { it.strategyGroupId.ifBlank { StrategyGroup.DEFAULT_ID } }.eachCount()
+    }
     val domesticValue = valuation.byPool[Pool.DOMESTIC]?.marketValueCny ?: 0.0
     val overseasValue = valuation.byPool[Pool.OVERSEAS]?.marketValueCny ?: 0.0
     val poolTotal = domesticValue + overseasValue
@@ -149,9 +210,49 @@ fun AccountsScreen(
     val pnl = valuation.unrealizedPnlCny
     val costTotal = valuation.totalCostCny
     val pnlRatio = if (costTotal > 0.0) pnl / costTotal * 100.0 else null
-    val filteredPositions = remember(valuation.positions, marketFilter) {
-        valuation.positions.filter { marketFilter == null || it.market == marketFilter }
-            .sortedByDescending { it.marketValueCny }
+    val filteredPositions = remember(sortedPositions, marketFilter) {
+        sortedPositions.filter { marketFilter == null || it.market == marketFilter }
+    }
+
+    fun persistModuleAccountOrder(moduleIds: List<Long>, moduleTypePredicate: (Account) -> Boolean) {
+        val idToOrder = moduleIds.withIndex().associate { it.value to it.index }
+        val otherAccounts = activeAccounts.filterNot(moduleTypePredicate)
+        val reordered = buildList {
+            var inserted = false
+            activeAccounts.forEach { acc ->
+                if (moduleTypePredicate(acc)) {
+                    if (!inserted) {
+                        addAll(moduleIds)
+                        inserted = true
+                    }
+                } else {
+                    add(acc.id)
+                }
+            }
+            if (!inserted) addAll(moduleIds)
+        }
+        if (reordered.isNotEmpty() && idToOrder.isNotEmpty() && otherAccounts.size >= 0) {
+            onReorderAccounts(reordered)
+        }
+    }
+
+    fun persistGroupAssetOrder(groupKeys: List<String>) {
+        val movedSet = groupKeys.toSet()
+        val merged = buildList {
+            var inserted = false
+            sortedPositions.forEach { pos ->
+                if (pos.assetKey in movedSet) {
+                    if (!inserted) {
+                        addAll(groupKeys)
+                        inserted = true
+                    }
+                } else {
+                    add(pos.assetKey)
+                }
+            }
+            if (!inserted) addAll(groupKeys)
+        }
+        if (merged.isNotEmpty()) onReorderAssets(merged)
     }
 
     Box(modifier = Modifier.fillMaxSize().background(theme.pageBg)) {
@@ -234,61 +335,7 @@ fun AccountsScreen(
                 }
             }
 
-            // 1. 资金账户（折叠态紧凑单行白卡；展开态一体化白底大卡片 + 内缩极细分割线）
-            item(key = "funding-group") {
-                CollapsibleAccountGroupCard(
-                    title = "资金账户",
-                    summaryPrefix = "余额 ",
-                    summaryAmount = if (masked) "****" else state.displayMoney(fundingTotalCny),
-                    summaryColor = theme.inkPrimary,
-                    expanded = fundsExpanded,
-                    onToggle = { fundsExpanded = !fundsExpanded },
-                ) {
-                    if (fundingAccounts.isEmpty()) {
-                        EmptyHint("还没有资金账户，点击右上角 + 新建。")
-                    } else {
-                        fundingAccounts.forEachIndexed { index, account ->
-                            if (index > 0) InsetRowDivider()
-                            AccountRow(
-                                account = account,
-                                balance = balancesById[account.id],
-                                masked = masked,
-                                isCredit = false,
-                                onClick = { accountEditor = AccountEditorTarget(account) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. 信用账户（欠款语义珊瑚红）
-            item(key = "credit-group") {
-                CollapsibleAccountGroupCard(
-                    title = "信用账户",
-                    summaryPrefix = "欠款 ",
-                    summaryAmount = if (masked) "****" else state.displayMoney(creditDebtCny),
-                    summaryColor = theme.expense,
-                    expanded = creditExpanded,
-                    onToggle = { creditExpanded = !creditExpanded },
-                ) {
-                    if (creditAccounts.isEmpty()) {
-                        EmptyHint("还没有信用账户，点击右上角 + 新建信用卡。")
-                    } else {
-                        creditAccounts.forEachIndexed { index, account ->
-                            if (index > 0) InsetRowDivider()
-                            AccountRow(
-                                account = account,
-                                balance = balancesById[account.id],
-                                masked = masked,
-                                isCredit = true,
-                                onClick = { accountEditor = AccountEditorTarget(account) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 3. 投资（一体化白底大卡片：含联网刷新行情、总成本/未实现利得、市场过滤与持仓明细）
+            // 1. 投资（固定首位：策略分组 / 地区市场 / 平铺展示三视图 + 分组管理 + 策略配置）
             item(key = "invest-group") {
                 CollapsibleAccountGroupCard(
                     title = "投资",
@@ -298,7 +345,6 @@ fun AccountsScreen(
                     expanded = investExpanded,
                     onToggle = { investExpanded = !investExpanded },
                 ) {
-                    // 汇总指标与快捷操作区（紧贴顶部，高密度）
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -331,7 +377,7 @@ fun AccountsScreen(
                                     } else {
                                         buildString {
                                             append(formatTrimSignedMoney(pnl, "CNY"))
-                                            if (pnlRatio != null) append("（${formatPercent(pnlRatio)}）")
+                                            if (pnlRatio != null) append(" (${formatPercent(pnlRatio)})")
                                         }
                                     },
                                     style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
@@ -368,28 +414,72 @@ fun AccountsScreen(
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        // 市场筛选芯片单独成行：6 个选项在常见移动宽度下完整展示不截断
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        // 三视图胶囊切换：按策略分组 | 按地区市场 | 平铺展示
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(50),
+                            color = theme.trackGray,
                         ) {
-                            CompactFilterChip(label = "全部", selected = marketFilter == null) { marketFilterName = null }
-                            AssetMarket.entries.forEach { market ->
-                                CompactFilterChip(
-                                    label = market.name,
-                                    selected = marketFilter == market,
-                                ) { marketFilterName = market.name }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                InvestViewMode.entries.forEach { mode ->
+                                    val selected = investViewMode == mode
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable { investViewModeName = mode.name },
+                                        shape = RoundedCornerShape(50),
+                                        color = if (selected) theme.primary else Color.Transparent,
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            modifier = Modifier.padding(vertical = 6.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) theme.heroOnSurface else theme.textSecondary,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(8.dp))
+                        // 操作行：左「分组管理」 + 「策略配置」，右「刷新行情」+「+ 持仓」
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (investViewMode == InvestViewMode.BY_STRATEGY) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showGroupManager = true }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Filled.Menu, contentDescription = null, tint = theme.textSecondary, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("分组管理", style = MaterialTheme.typography.labelSmall, color = theme.textSecondary)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showStrategyAssign = true }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Filled.Settings, contentDescription = null, tint = theme.textSecondary, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("策略配置", style = MaterialTheme.typography.labelSmall, color = theme.textSecondary)
+                                }
+                            }
                             Spacer(Modifier.weight(1f))
                             RefreshMarketButton(
                                 syncing = state.syncingMarket,
@@ -397,30 +487,299 @@ fun AccountsScreen(
                             )
                             AddHoldingButton(onClick = { holdingEditor = HoldingEditorTarget(null, null, null) })
                         }
+
+                        if (investViewMode == InvestViewMode.BY_MARKET) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CompactFilterChip(label = "全部", selected = marketFilter == null) { marketFilterName = null }
+                                AssetMarket.entries.forEach { market ->
+                                    CompactFilterChip(
+                                        label = market.name,
+                                        selected = marketFilter == market,
+                                    ) { marketFilterName = market.name }
+                                }
+                            }
+                        }
                     }
 
                     FullRowDivider()
 
-                    if (filteredPositions.isEmpty()) {
-                        EmptyHint(
-                            if (marketFilter == null) "暂无证券持仓，点击「+ 持仓」录入并自动获取行情。" else "该市场暂无持仓。",
-                        )
-                    } else {
-                        filteredPositions.forEachIndexed { index, position ->
-                            if (index > 0) InsetRowDivider()
-                            HoldingRow(
-                                position = position,
-                                missingAsset = position.assetKey in valuation.missingAssetKeys,
-                                masked = masked,
-                                onClick = {
-                                    holdingEditor = HoldingEditorTarget(
-                                        existing = position,
-                                        asset = state.assetsByKey[position.assetKey],
-                                        holding = state.holdingsByKey[position.assetKey],
+                    when (investViewMode) {
+                        InvestViewMode.BY_STRATEGY -> {
+                            val totalInvestCny = valuation.totalMarketValueCny
+                            val visibleGroups = strategyGroups.filter { grp ->
+                                val cnt = assetCountByGroup[grp.id] ?: 0
+                                !(grp.isDefault && cnt == 0)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (visibleGroups.isEmpty() && sortedPositions.isEmpty()) {
+                                    EmptyHint("暂无证券持仓，点击「+ 持仓」录入或新建策略分组。")
+                                } else {
+                                    visibleGroups.forEach { grp ->
+                                        val groupPositions = sortedPositions.filter {
+                                            it.strategyGroupId.ifBlank { StrategyGroup.DEFAULT_ID } == grp.id
+                                        }
+                                        val groupVal = groupPositions.sumOf { it.marketValueCny }
+                                        val groupShare = if (totalInvestCny > 0.0) groupVal / totalInvestCny * 100.0 else 0.0
+                                        val isGroupExpanded = collapsedStrategyGroups[grp.id] != true
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = theme.surface,
+                                            border = BorderStroke(1.dp, theme.hairline),
+                                        ) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(theme.trackGray.copy(alpha = 0.55f))
+                                                        .clickable {
+                                                            collapsedStrategyGroups[grp.id] = isGroupExpanded
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    StrategyGroupBadge(iconKey = grp.icon, sizeDp = 26)
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "【${grp.name}】（${groupPositions.size}个资产）",
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = theme.inkPrimary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Spacer(Modifier.height(1.dp))
+                                                        Text(
+                                                            text = if (masked) {
+                                                                "市值 **** · 占比 ****"
+                                                            } else {
+                                                                "市值 ${formatTrimMoney(groupVal, "CNY")} · 占比 ${formatPercent(groupShare, 2, signed = false)}"
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                            color = theme.textMuted,
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Filled.KeyboardArrowDown,
+                                                        contentDescription = if (isGroupExpanded) "折叠分组" else "展开分组",
+                                                        tint = theme.textSecondary,
+                                                        modifier = Modifier
+                                                            .size(18.dp)
+                                                            .rotate(if (isGroupExpanded) 0f else -90f),
+                                                    )
+                                                }
+                                                if (isGroupExpanded) {
+                                                    if (groupPositions.isEmpty()) {
+                                                        EmptyHint("该策略分组暂无资产，可在「策略配置」中归入。")
+                                                    } else {
+                                                        ReorderableHoldingList(
+                                                            positions = groupPositions,
+                                                            missingAssetKeys = valuation.missingAssetKeys,
+                                                            masked = masked,
+                                                            onClickPosition = { position ->
+                                                                holdingEditor = HoldingEditorTarget(
+                                                                    existing = position,
+                                                                    asset = state.assetsByKey[position.assetKey],
+                                                                    holding = state.holdingsByKey[position.assetKey],
+                                                                )
+                                                            },
+                                                            onReorder = { reorderedKeys -> persistGroupAssetOrder(reorderedKeys) },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { showCreateStrategyGroup = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = theme.surface,
+                                    border = BorderStroke(1.dp, theme.hairline),
+                                ) {
+                                    Text(
+                                        text = "+ 新建策略分组",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 10.dp),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = theme.primary,
+                                        textAlign = TextAlign.Center,
                                     )
-                                },
-                            )
+                                }
+                            }
                         }
+
+                        InvestViewMode.BY_MARKET -> {
+                            if (filteredPositions.isEmpty()) {
+                                EmptyHint(
+                                    if (marketFilter == null) "暂无证券持仓，点击「+ 持仓」录入并自动获取行情。" else "该市场暂无持仓。",
+                                )
+                            } else {
+                                filteredPositions.forEachIndexed { index, position ->
+                                    if (index > 0) InsetRowDivider()
+                                    HoldingRow(
+                                        position = position,
+                                        missingAsset = position.assetKey in valuation.missingAssetKeys,
+                                        masked = masked,
+                                        onClick = {
+                                            holdingEditor = HoldingEditorTarget(
+                                                existing = position,
+                                                asset = state.assetsByKey[position.assetKey],
+                                                holding = state.holdingsByKey[position.assetKey],
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        InvestViewMode.FLAT -> {
+                            if (sortedPositions.isEmpty()) {
+                                EmptyHint("暂无证券持仓，点击「+ 持仓」录入并自动获取行情。")
+                            } else {
+                                ReorderableHoldingList(
+                                    positions = sortedPositions,
+                                    missingAssetKeys = valuation.missingAssetKeys,
+                                    masked = masked,
+                                    onClickPosition = { position ->
+                                        holdingEditor = HoldingEditorTarget(
+                                            existing = position,
+                                            asset = state.assetsByKey[position.assetKey],
+                                            holding = state.holdingsByKey[position.assetKey],
+                                        )
+                                    },
+                                    onReorder = { reorderedKeys -> onReorderAssets(reorderedKeys) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. 资金账户（支持拖动排序）
+            item(key = "funding-group") {
+                CollapsibleAccountGroupCard(
+                    title = "资金账户",
+                    summaryPrefix = "余额 ",
+                    summaryAmount = if (masked) "****" else state.displayMoney(fundingTotalCny),
+                    summaryColor = theme.inkPrimary,
+                    expanded = fundsExpanded,
+                    onToggle = { fundsExpanded = !fundsExpanded },
+                ) {
+                    if (fundingAccounts.isEmpty()) {
+                        EmptyHint("还没有资金账户，点击右上角 + 新建。")
+                    } else {
+                        ReorderableAccountList(
+                            accounts = fundingAccounts,
+                            balancesById = balancesById,
+                            masked = masked,
+                            isLiability = false,
+                            onClickAccount = { account -> accountEditor = AccountEditorTarget(account) },
+                            onReorder = { ids ->
+                                persistModuleAccountOrder(ids) {
+                                    it.type != AccountType.CREDIT && it.type != AccountType.RECEIVABLE && it.type != AccountType.PAYABLE
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 3. 信用账户（欠款语义珊瑚红，支持拖动排序）
+            item(key = "credit-group") {
+                CollapsibleAccountGroupCard(
+                    title = "信用账户",
+                    summaryPrefix = "欠款 ",
+                    summaryAmount = if (masked) "****" else state.displayMoney(creditDebtCny),
+                    summaryColor = theme.expense,
+                    expanded = creditExpanded,
+                    onToggle = { creditExpanded = !creditExpanded },
+                ) {
+                    if (creditAccounts.isEmpty()) {
+                        EmptyHint("还没有信用账户，点击右上角 + 新建信用卡。")
+                    } else {
+                        ReorderableAccountList(
+                            accounts = creditAccounts,
+                            balancesById = balancesById,
+                            masked = masked,
+                            isLiability = true,
+                            onClickAccount = { account -> accountEditor = AccountEditorTarget(account) },
+                            onReorder = { ids ->
+                                persistModuleAccountOrder(ids) { it.type == AccountType.CREDIT }
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 4. 应收（计入总资产，支持拖动排序）
+            item(key = "receivable-group") {
+                CollapsibleAccountGroupCard(
+                    title = "应收",
+                    summaryPrefix = "应收 ",
+                    summaryAmount = if (masked) "****" else state.displayMoney(receivableTotalCny),
+                    summaryColor = theme.inkPrimary,
+                    expanded = receivableExpanded,
+                    onToggle = { receivableExpanded = !receivableExpanded },
+                ) {
+                    if (receivableAccounts.isEmpty()) {
+                        EmptyHint("还没有应收账户，点击右上角 + 新建应收（如借出/报销）。")
+                    } else {
+                        ReorderableAccountList(
+                            accounts = receivableAccounts,
+                            balancesById = balancesById,
+                            masked = masked,
+                            isLiability = false,
+                            onClickAccount = { account -> accountEditor = AccountEditorTarget(account) },
+                            onReorder = { ids ->
+                                persistModuleAccountOrder(ids) { it.type == AccountType.RECEIVABLE }
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 5. 应付（计入总负债，欠款语义珊瑚红，支持拖动排序）
+            item(key = "payable-group") {
+                CollapsibleAccountGroupCard(
+                    title = "应付",
+                    summaryPrefix = "应付 ",
+                    summaryAmount = if (masked) "****" else state.displayMoney(payableDebtCny),
+                    summaryColor = theme.expense,
+                    expanded = payableExpanded,
+                    onToggle = { payableExpanded = !payableExpanded },
+                ) {
+                    if (payableAccounts.isEmpty()) {
+                        EmptyHint("还没有应付账户，点击右上角 + 新建应付（如借款/待付款）。")
+                    } else {
+                        ReorderableAccountList(
+                            accounts = payableAccounts,
+                            balancesById = balancesById,
+                            masked = masked,
+                            isLiability = true,
+                            onClickAccount = { account -> accountEditor = AccountEditorTarget(account) },
+                            onReorder = { ids ->
+                                persistModuleAccountOrder(ids) { it.type == AccountType.PAYABLE }
+                            },
+                        )
                     }
                 }
             }
@@ -476,20 +835,11 @@ fun AccountsScreen(
     if (showAddMenu) {
         AppDialog(
             title = "添加",
-            subtitle = "选择新建资金/信用账户，或录入一只证券持仓。",
+            subtitle = "选择新建资金/信用/应收/应付账户，或录入一只证券持仓。",
             onDismiss = { showAddMenu = false },
             onConfirm = null,
             dismissText = "关闭",
         ) {
-            AddMenuRow(
-                title = "新建资金 / 信用账户",
-                subtitle = "微信钱包、支付宝、现金、储蓄卡、券商现金或信用卡",
-                accent = theme.primary,
-                glyph = CategoryGlyph.BANK_CARD,
-            ) {
-                showAddMenu = false
-                accountEditor = AccountEditorTarget(null)
-            }
             AddMenuRow(
                 title = "新增证券持仓",
                 subtitle = "支持 US / HK / CN / JP / SG 五市场，复用 Mac 端行情自动更新",
@@ -499,6 +849,33 @@ fun AccountsScreen(
                 showAddMenu = false
                 holdingEditor = HoldingEditorTarget(null, null, null)
             }
+            AddMenuRow(
+                title = "新建资金 / 信用账户",
+                subtitle = "微信钱包、支付宝、现金、储蓄卡、券商现金或信用卡",
+                accent = theme.primary,
+                glyph = CategoryGlyph.BANK_CARD,
+            ) {
+                showAddMenu = false
+                accountEditor = AccountEditorTarget(null, AccountType.CASH)
+            }
+            AddMenuRow(
+                title = "新建应收账户",
+                subtitle = "借出款项、待报销费用等（默认计入总资产）",
+                accent = theme.income,
+                glyph = CategoryGlyph.MONEY_BAG,
+            ) {
+                showAddMenu = false
+                accountEditor = AccountEditorTarget(null, AccountType.RECEIVABLE)
+            }
+            AddMenuRow(
+                title = "新建应付账户",
+                subtitle = "朋友借款、待付账款等（默认计入总负债）",
+                accent = theme.expense,
+                glyph = CategoryGlyph.CREDIT_CARD,
+            ) {
+                showAddMenu = false
+                accountEditor = AccountEditorTarget(null, AccountType.PAYABLE)
+            }
         }
     }
 
@@ -506,6 +883,7 @@ fun AccountsScreen(
         AccountEditorDialog(
             existing = target.account,
             nextSortOrder = nextSortOrder,
+            defaultType = target.defaultType,
             onDismiss = { accountEditor = null },
             onSave = { account ->
                 onSaveAccount(account)
@@ -523,6 +901,7 @@ fun AccountsScreen(
             existing = target.existing,
             asset = target.asset,
             holding = target.holding,
+            strategyGroups = strategyGroups,
             onDismiss = { holdingEditor = null },
             onSave = { asset, holding, quote ->
                 onSaveHolding(asset, holding, quote)
@@ -581,6 +960,44 @@ fun AccountsScreen(
             onSave = onTransfer,
         )
     }
+
+    if (showGroupManager) {
+        StrategyGroupManagerDialog(
+            groups = strategyGroups,
+            assetCountByGroup = assetCountByGroup,
+            onDismiss = { showGroupManager = false },
+            onSaveGroup = onSaveStrategyGroup,
+            onDeleteGroup = onDeleteStrategyGroup,
+            onReorderGroups = onReorderStrategyGroups,
+        )
+    }
+
+    if (showStrategyAssign) {
+        StrategyAssignDialog(
+            positions = sortedPositions,
+            groups = strategyGroups,
+            onDismiss = { showStrategyAssign = false },
+            onApply = { changesByGroup ->
+                changesByGroup.forEach { (groupId, keys) ->
+                    onAssignAssetsToStrategyGroup(keys, groupId)
+                }
+                showStrategyAssign = false
+            },
+        )
+    }
+
+    if (showCreateStrategyGroup) {
+        val nextGroupOrder = (strategyGroups.filter { !it.isDefault }.maxOfOrNull { it.sortOrder } ?: -1.0) + 1.0
+        StrategyGroupEditorDialog(
+            existing = null,
+            nextSortOrder = nextGroupOrder,
+            onDismiss = { showCreateStrategyGroup = false },
+            onSave = { grp ->
+                onSaveStrategyGroup(grp)
+                showCreateStrategyGroup = false
+            },
+        )
+    }
 }
 
 /** 深靛紫渐变净资产主卡：左显隐眼标 / 中净资产标题 / 右趋势标，居中大号白色金额，底栏总资产/总负债双列上下排布。 */
@@ -595,7 +1012,7 @@ private fun NetWorthHeroCard(
     val summary = state.netWorthSummary
     val shape = RoundedCornerShape(LedgerDimens.HeroCardRadius)
     val assetsDisplay = state.convertFromCny(summary.totalAssetsCny)
-    val debtDisplay = state.convertFromCny(summary.creditCardDebtCny)
+    val debtDisplay = state.convertFromCny(summary.totalLiabilitiesCny)
 
     Box(
         modifier = Modifier
@@ -950,12 +1367,205 @@ private fun SubtleInlineTag(text: String) {
 }
 
 @Composable
+private fun ReorderableAccountList(
+    accounts: List<Account>,
+    balancesById: Map<Long, AccountBalance>,
+    masked: Boolean,
+    isLiability: Boolean,
+    onClickAccount: (Account) -> Unit,
+    onReorder: (List<Long>) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val items = remember { mutableStateListOf<Account>() }
+    LaunchedEffect(accounts) {
+        items.clear()
+        items.addAll(accounts)
+    }
+    var draggingId by remember { mutableStateOf<Long?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeightPx = with(LocalDensity.current) { 58.dp.toPx() }
+    val showHandle = items.size > 1
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        items.forEachIndexed { index, account ->
+            if (index > 0) InsetRowDivider()
+            val isDragging = draggingId == account.id
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .zIndex(if (isDragging) 10f else 0f)
+                    .graphicsLayer {
+                        translationY = if (isDragging) dragOffsetY else 0f
+                        shadowElevation = if (isDragging) 10f else 0f
+                    }
+                    .background(if (isDragging) theme.barBg.copy(alpha = 0.7f) else Color.Transparent),
+            ) {
+                AccountRow(
+                    account = account,
+                    balance = balancesById[account.id],
+                    masked = masked,
+                    isCredit = isLiability,
+                    onClick = { onClickAccount(account) },
+                    dragHandle = if (showHandle) {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .pointerInput(account.id) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                draggingId = account.id
+                                                dragOffsetY = 0f
+                                            },
+                                            onDragEnd = {
+                                                draggingId = null
+                                                dragOffsetY = 0f
+                                                onReorder(items.map { it.id })
+                                            },
+                                            onDragCancel = {
+                                                draggingId = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetY += dragAmount
+                                                val cur = items.indexOfFirst { it.id == account.id }
+                                                if (cur >= 0) {
+                                                    if (dragOffsetY > rowHeightPx * 0.65f && cur < items.lastIndex) {
+                                                        val moved = items.removeAt(cur)
+                                                        items.add(cur + 1, moved)
+                                                        dragOffsetY -= rowHeightPx
+                                                    } else if (dragOffsetY < -rowHeightPx * 0.65f && cur > 0) {
+                                                        val moved = items.removeAt(cur)
+                                                        items.add(cur - 1, moved)
+                                                        dragOffsetY += rowHeightPx
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Menu,
+                                    contentDescription = "拖动调整顺序",
+                                    tint = theme.textMuted.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReorderableHoldingList(
+    positions: List<PositionValuation>,
+    missingAssetKeys: Set<String>,
+    masked: Boolean,
+    onClickPosition: (PositionValuation) -> Unit,
+    onReorder: (List<String>) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val items = remember { mutableStateListOf<PositionValuation>() }
+    LaunchedEffect(positions) {
+        items.clear()
+        items.addAll(positions)
+    }
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeightPx = with(LocalDensity.current) { 58.dp.toPx() }
+    val showHandle = items.size > 1
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        items.forEachIndexed { index, position ->
+            if (index > 0) InsetRowDivider()
+            val isDragging = draggingKey == position.assetKey
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .zIndex(if (isDragging) 10f else 0f)
+                    .graphicsLayer {
+                        translationY = if (isDragging) dragOffsetY else 0f
+                        shadowElevation = if (isDragging) 10f else 0f
+                    }
+                    .background(if (isDragging) theme.barBg.copy(alpha = 0.7f) else Color.Transparent),
+            ) {
+                HoldingRow(
+                    position = position,
+                    missingAsset = position.assetKey in missingAssetKeys,
+                    masked = masked,
+                    onClick = { onClickPosition(position) },
+                    dragHandle = if (showHandle) {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .pointerInput(position.assetKey) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                draggingKey = position.assetKey
+                                                dragOffsetY = 0f
+                                            },
+                                            onDragEnd = {
+                                                draggingKey = null
+                                                dragOffsetY = 0f
+                                                onReorder(items.map { it.assetKey })
+                                            },
+                                            onDragCancel = {
+                                                draggingKey = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetY += dragAmount
+                                                val cur = items.indexOfFirst { it.assetKey == position.assetKey }
+                                                if (cur >= 0) {
+                                                    if (dragOffsetY > rowHeightPx * 0.65f && cur < items.lastIndex) {
+                                                        val moved = items.removeAt(cur)
+                                                        items.add(cur + 1, moved)
+                                                        dragOffsetY -= rowHeightPx
+                                                    } else if (dragOffsetY < -rowHeightPx * 0.65f && cur > 0) {
+                                                        val moved = items.removeAt(cur)
+                                                        items.add(cur - 1, moved)
+                                                        dragOffsetY += rowHeightPx
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Menu,
+                                    contentDescription = "拖动调整顺序",
+                                    tint = theme.textMuted.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AccountRow(
     account: Account,
     balance: AccountBalance?,
     masked: Boolean,
     isCredit: Boolean,
     onClick: () -> Unit,
+    dragHandle: (@Composable () -> Unit)? = null,
 ) {
     val theme = LocalLedgerTheme.current
     val localBalance = balance?.balance ?: account.initialBalance
@@ -966,6 +1576,14 @@ private fun AccountRow(
             append(" · ")
         }
         append(accountTypeLabel(account.type))
+        if (account.dueDate.isNotBlank()) {
+            append(" · ")
+            append(account.dueDate)
+        }
+        if (account.note.isNotBlank()) {
+            append(" · ")
+            append(account.note)
+        }
         if (account.currency.uppercase() != "CNY") {
             append(" · ")
             append(account.currency.uppercase())
@@ -994,7 +1612,7 @@ private fun AccountRow(
                 )
                 if (!account.includeInAssets) {
                     Spacer(Modifier.width(6.dp))
-                    SubtleInlineTag("不计入总资产")
+                    SubtleInlineTag(if (isCredit) "不计入总负债" else "不计入总资产")
                 }
             }
             Spacer(Modifier.height(1.5.dp))
@@ -1036,7 +1654,7 @@ private fun AccountRow(
                     maxLines = 1,
                 )
             }
-            if (isCredit) {
+            if (account.type == AccountType.CREDIT) {
                 val limit = account.creditLimit
                 Spacer(Modifier.height(1.5.dp))
                 Text(
@@ -1050,7 +1668,7 @@ private fun AccountRow(
                     maxLines = 1,
                 )
             } else if (account.currency.uppercase() != "CNY") {
-                val cnyText = balance?.balanceCny ?: 0.0
+                val cnyText = if (isCredit) (balance?.outstandingDebtCny ?: 0.0) else (balance?.balanceCny ?: 0.0)
                 Spacer(Modifier.height(1.5.dp))
                 Text(
                     text = if (masked) "≈ ****" else "≈ ${formatTrimMoney(cnyText, "CNY")}",
@@ -1059,6 +1677,10 @@ private fun AccountRow(
                     maxLines = 1,
                 )
             }
+        }
+        if (dragHandle != null) {
+            Spacer(Modifier.width(4.dp))
+            dragHandle()
         }
     }
 }
@@ -1069,6 +1691,7 @@ private fun HoldingRow(
     missingAsset: Boolean,
     masked: Boolean,
     onClick: () -> Unit,
+    dragHandle: (@Composable () -> Unit)? = null,
 ) {
     val theme = LocalLedgerTheme.current
     val hasQuote = position.quotePrice != null
@@ -1152,6 +1775,10 @@ private fun HoldingRow(
                     maxLines = 1,
                 )
             }
+        }
+        if (dragHandle != null) {
+            Spacer(Modifier.width(4.dp))
+            dragHandle()
         }
     }
 }

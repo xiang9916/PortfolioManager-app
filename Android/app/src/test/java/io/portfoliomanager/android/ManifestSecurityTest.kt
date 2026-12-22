@@ -21,19 +21,21 @@ class ManifestSecurityTest {
 
     @Test
     fun manifestDeclaresOnlyExpectedPermissions() {
+        val text = manifest()
         val tags = Regex("""<uses-permission\b[^>]*>""", RegexOption.DOT_MATCHES_ALL)
-            .findAll(manifest())
+            .findAll(text)
             .map { it.value.replace(Regex("""\s+"""), " ") }
             .toList()
-        assertEquals("expected exactly three permissions", 3, tags.size)
+        assertEquals("expected exactly four permissions", 4, tags.size)
         val names = tags.map {
             Regex("""android:name="([^"]+)"""").find(it)?.groupValues?.get(1)
                 ?: error("uses-permission missing android:name: $it")
         }
         assertEquals(
-            "expected INTERNET plus exactly two storage permissions",
+            "expected INTERNET, CAMERA plus exactly two storage permissions",
             setOf(
                 "android.permission.INTERNET",
+                "android.permission.CAMERA",
                 "android.permission.READ_EXTERNAL_STORAGE",
                 "android.permission.MANAGE_EXTERNAL_STORAGE",
             ),
@@ -45,6 +47,8 @@ class ManifestSecurityTest {
             "MANAGE_EXTERNAL_STORAGE must be declared",
             tags.any { it.contains("android.permission.MANAGE_EXTERNAL_STORAGE") },
         )
+        assertTrue("camera feature must be optional for LAN QR scanning", text.contains("android:required=\"false\""))
+        assertTrue("LAN HTTP sync requires cleartext traffic", text.contains("android:usesCleartextTraffic=\"true\""))
     }
 
     @Test

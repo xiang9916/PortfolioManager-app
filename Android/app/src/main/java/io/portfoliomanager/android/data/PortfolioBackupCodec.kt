@@ -16,8 +16,10 @@ import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.QuarterlyReport
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.Snapshot
+import io.portfoliomanager.android.domain.StrategyGroup
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
+import java.time.Instant
 import java.util.Locale
 
 data class LedgerExtension(
@@ -29,7 +31,7 @@ data class LedgerExtension(
 )
 
 data class PortfolioBackupBundle(
-    val schemaVersion: Int = 10,
+    val schemaVersion: Int = 11,
     val assets: List<Asset> = emptyList(),
     val holdings: List<Holding> = emptyList(),
     val snapshots: List<Snapshot> = emptyList(),
@@ -40,18 +42,29 @@ data class PortfolioBackupBundle(
     val dividends: List<DividendRecord> = emptyList(),
     val dividendFetchMeta: List<DividendFetchMeta> = emptyList(),
     val ledgerExtension: LedgerExtension? = null,
+    val strategyGroups: List<StrategyGroup> = emptyList(),
+)
+
+/** 局域网扫码同步前的摘要：来源设备 / 导出时间 / 各表数量。 */
+data class AssetSyncPreview(
+    val deviceName: String,
+    val exportedAt: String,
+    val assetCount: Int,
+    val holdingCount: Int,
+    val strategyGroupCount: Int,
 )
 
 /**
- * Schema v10 backup codec. The nine portfolio tables mirror macOS BackupManager.exportJSON
+ * Schema v11 backup codec. The portfolio tables mirror macOS BackupManager.exportJSON
  * column-for-column; the Android-only ledger tables live under ledger_extension.
  */
 object PortfolioBackupCodec {
-    const val SCHEMA_VERSION: Int = 10
+    const val SCHEMA_VERSION: Int = 11
 
     fun encode(bundle: PortfolioBackupBundle): String {
         val root = LinkedHashMap<String, JsonValue>()
-        root["schema_version"] = bundle.schemaVersion.toJsonValue()
+        root["schema_version"] = SCHEMA_VERSION.toJsonValue()
+        root["strategy_groups"] = JsonValue.JsonArray(normalizeStrategyGroups(bundle.strategyGroups).map(::encodeStrategyGroup))
         root["assets"] = JsonValue.JsonArray(bundle.assets.map(::encodeAsset))
         root["holdings"] = JsonValue.JsonArray(bundle.holdings.map(::encodeHolding))
         root["snapshots"] = JsonValue.JsonArray(bundle.snapshots.map(::encodeSnapshot))
@@ -70,6 +83,9 @@ object PortfolioBackupCodec {
             ?: throw IllegalArgumentException("Backup JSON root must be an object")
         val schemaVersion = root.lng("schema_version")?.toInt() ?: SCHEMA_VERSION
         val assets = rows(root, "assets").mapIndexed { index, row -> decodeAsset(row, index) }
+        val strategyGroups = normalizeStrategyGroups(
+            rows(root, "strategy_groups").mapIndexed { index, row -> decodeStrategyGroup(row, index) },
+        )
         val holdings = rows(root, "holdings").mapIndexed { index, row -> decodeHolding(row, index) }
         val snapshots = rows(root, "snapshots").mapIndexed { index, row -> decodeSnapshot(row, index) }
         val incomePeriods = rows(root, "income_periods").mapIndexed { index, row -> decodeIncomePeriod(row, index) }
@@ -105,8 +121,80 @@ object PortfolioBackupCodec {
             dividends = dividends,
             dividendFetchMeta = metaByAsset.values.toList(),
             ledgerExtension = ledgerExtension,
+            strategyGroups = strategyGroups,
         )
     }
+
+    /** 仅导出 7 张投资资产表；不含账本、快照、财务季报。 */
+    fun encodeAssetOnlyJson(
+        snapshot: PortfolioBackupBundle,
+        deviceName: String,
+        exportedAt: String = Instant.now().toString(),
+    ): String {
+        val root = LinkedHashMap<String, JsonValue>()
+        root["schema_version"] = SCHEMA_VERSION.toJsonValue()
+        root["exported_at"] = exportedAt.toJsonValue()
+        root["device_name"] = deviceName.trim().ifEmpty { "Android" }.toJsonValue()
+        root["strategy_groups"] = JsonValue.JsonArray(
+            normalizeStrategyGroups(snapshot.strategyGroups).map(::encodeStrategyGroup),
+        )
+        root["assets"] = JsonValue.JsonArray(snapshot.assets.map(::encodeAsset))
+        root["holdings"] = JsonValue.JsonArray(snapshot.holdings.map(::encodeHolding))
+        root["quotes"] = JsonValue.JsonArray(snapshot.quotes.map(::encodeQuote))
+        root["fx_rates"] = JsonValue.JsonArray(snapshot.fxRates.map(::encodeFxRate))
+        root["dividends"] = JsonValue.JsonArray(snapshot.dividends.map(::encodeDividend))
+        root["dividend_fetch_meta"] = JsonValue.JsonArray(snapshot.dividendFetchMeta.map(::encodeDividendMeta))
+        return SimpleJson.stringify(JsonValue.JsonObject(root))
+    }
+
+    /** 校验资产专用 JSON，并返回覆盖前的摘要；拒绝非对象、缺版本或非法表类型。 */
+    fun encodeAssetOnlyJson(
+        snapshot: AppSnapshot,
+        deviceName: String,
+        exportedAt: String = Instant.now().toString(),
+    ): String = encodeAssetOnlyJson(
+        PortfolioBackupBundle(
+            schemaVersion = SCHEMA_VERSION,
+            strategyGroups = snapshot.strategyGroups,
+            assets = snapshot.assets,
+            holdings = snapshot.holdings,
+            fxRates = snapshot.fxRates,
+            quotes = snapshot.quotes,
+        ),
+        deviceName = deviceName,
+        exportedAt = exportedAt,
+    )
+
+    fun inspectAssetOnlyJson(bytes: ByteArray): AssetSyncPreview {
+        val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+        val root = SimpleJson.parse(text) as? JsonValue.JsonObject
+            ?: throw IllegalArgumentException("资产同步 JSON 根节点必须为对象")
+        val version = root.lng("schema_version")?.toInt()
+            ?: throw IllegalArgumentException("资产同步 JSON 缺少 schema_version")
+        if (version < 1 || version > SCHEMA_VERSION) {
+            throw IllegalArgumentException("不支持的资产同步 schema_version: $version")
+        }
+        for (table in ASSET_ONLY_TABLES) {
+            val node = root.entries[table] ?: continue
+            if (node !is JsonValue.JsonArray) throw IllegalArgumentException("资产同步字段 '$table' 必须为数组")
+            node.items.forEachIndexed { index, item ->
+                if (item !is JsonValue.JsonObject) {
+                    throw IllegalArgumentException("资产同步字段 '$table'[$index] 必须为对象")
+                }
+            }
+        }
+        val groups = rows(root, "strategy_groups")
+        return AssetSyncPreview(
+            deviceName = root.str("device_name") ?: "",
+            exportedAt = root.str("exported_at") ?: "",
+            assetCount = rows(root, "assets").size,
+            holdingCount = rows(root, "holdings").size,
+            strategyGroupCount = if (groups.isEmpty()) 1 else groups.size,
+        )
+    }
+
+    fun inspectAssetOnlyJson(jsonText: String): AssetSyncPreview =
+        inspectAssetOnlyJson(jsonText.removePrefix("\uFEFF").toByteArray(Charsets.UTF_8))
 
     // ---- encoding ----
 
@@ -121,6 +209,15 @@ object PortfolioBackupCodec {
         "source" to nullableString(asset.source),
         "fee_rate" to nullableDouble(asset.feeRate),
         "sort_order" to nullableDouble(asset.sortOrder),
+        "strategy_group_id" to asset.strategyGroupId.trim().ifEmpty { StrategyGroup.DEFAULT_ID }.toJsonValue(),
+    ))
+
+    private fun encodeStrategyGroup(group: StrategyGroup): JsonValue = JsonValue.JsonObject(linkedMapOf(
+        "id" to group.id.toJsonValue(),
+        "name" to group.name.toJsonValue(),
+        "icon" to group.icon.ifBlank { StrategyGroup.DEFAULT_ICON }.toJsonValue(),
+        "sort_order" to group.sortOrder.toJsonValue(),
+        "is_default" to (group.isDefault || group.id == StrategyGroup.DEFAULT_ID).toJsonValue(),
     ))
 
     private fun encodeHolding(holding: Holding): JsonValue = JsonValue.JsonObject(linkedMapOf(
@@ -220,6 +317,8 @@ object PortfolioBackupCodec {
         "deleted_at" to nullableLong(account.deletedAt),
         "card_tail" to account.cardTail.toJsonValue(),
         "include_in_assets" to account.includeInAssets.toJsonValue(),
+        "note" to account.note.toJsonValue(),
+        "due_date" to account.dueDate.toJsonValue(),
     ))
 
     private fun encodeCategory(category: Category): JsonValue = JsonValue.JsonObject(linkedMapOf(
@@ -295,7 +394,38 @@ object PortfolioBackupCodec {
             source = row.str("source"),
             feeRate = row.dbl("fee_rate"),
             sortOrder = row.dbl("sort_order"),
+            strategyGroupId = row.str("strategy_group_id")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: StrategyGroup.DEFAULT_ID,
         )
+    }
+
+    private fun decodeStrategyGroup(row: JsonValue.JsonObject, index: Int): StrategyGroup? {
+        val id = row.str("id")?.trim().orEmpty()
+        val name = row.str("name")?.trim().orEmpty()
+        if (id.isEmpty() || name.isEmpty()) return null
+        return StrategyGroup(
+            id = id,
+            name = name,
+            icon = row.str("icon")?.takeIf { it.isNotBlank() } ?: StrategyGroup.DEFAULT_ICON,
+            sortOrder = row.dbl("sort_order") ?: 0.0,
+            isDefault = id == StrategyGroup.DEFAULT_ID || row.bool("is_default") == true,
+        )
+    }
+
+    private fun normalizeStrategyGroups(groups: List<StrategyGroup?>): List<StrategyGroup> {
+        val out = LinkedHashMap<String, StrategyGroup>()
+        for (group in groups) {
+            if (group == null) continue
+            val id = group.id.trim()
+            if (id.isEmpty()) continue
+            out[id] = if (id == StrategyGroup.DEFAULT_ID) {
+                group.copy(id = id, name = group.name.ifBlank { StrategyGroup.DEFAULT_NAME }, isDefault = true)
+            } else {
+                group.copy(id = id, name = group.name.ifBlank { id }, isDefault = false)
+            }
+        }
+        if (StrategyGroup.DEFAULT_ID !in out) out[StrategyGroup.DEFAULT_ID] = StrategyGroup.defaultGroup()
+        return out.values.toList()
     }
 
     private fun decodeHolding(row: JsonValue.JsonObject, index: Int): Holding = Holding(
@@ -426,6 +556,8 @@ object PortfolioBackupCodec {
             deletedAt = row.lng("deleted_at"),
             cardTail = row.str("card_tail") ?: "",
             includeInAssets = row.bool("include_in_assets") ?: true,
+            note = row.str("note") ?: "",
+            dueDate = row.str("due_date") ?: "",
         )
     }
 
@@ -487,4 +619,8 @@ object PortfolioBackupCodec {
     private fun nullableString(value: String?): JsonValue = value?.toJsonValue() ?: JsonValue.JsonNull
     private fun nullableDouble(value: Double?): JsonValue = value?.toJsonValue() ?: JsonValue.JsonNull
     private fun nullableLong(value: Long?): JsonValue = value?.toJsonValue() ?: JsonValue.JsonNull
+
+    private val ASSET_ONLY_TABLES = listOf(
+        "strategy_groups", "assets", "holdings", "quotes", "fx_rates", "dividends", "dividend_fetch_meta",
+    )
 }

@@ -1,6 +1,6 @@
 /// Central schema version. Bump on every breaking change; migrations bring old DBs forward.
 public enum Schema {
-    public static let version: Int = 10
+    public static let version: Int = 11
 
     /// Ordered migrations: apply each version's statements in sequence to bring an
     /// existing DB forward (capability 3: forward compatibility). Version 1 = initial schema.
@@ -268,6 +268,23 @@ public enum Schema {
         // 可空：v10 之前的历史行在下次「更新行情」前为 NULL（视图诚实退回百分比，不编造价格）。
         // 只加列、不搬数据；同样不要并进 v1 的 CREATE TABLE（否则新库跑到 v10 会 duplicate column）。
         "ALTER TABLE prices ADD COLUMN raw_close REAL;",
+        ]),
+        (11, [
+        // 策略分组（ADR 0014）：每个标的归属唯一一个分组，默认归入系统内置「默认分组」。
+        // 本版不含目标占比；分组只用于展示组织，不影响优化器的资产大类 / 池。
+        """
+        CREATE TABLE IF NOT EXISTS strategy_groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            icon TEXT NOT NULL DEFAULT 'folder',
+            sort_order REAL NOT NULL DEFAULT 0,
+            is_default INTEGER NOT NULL DEFAULT 0
+        );
+        """,
+        "INSERT OR IGNORE INTO strategy_groups(id, name, icon, sort_order, is_default) VALUES('default', '默认分组', 'folder', 999999, 1);",
+        "ALTER TABLE assets ADD COLUMN strategy_group_id TEXT NOT NULL DEFAULT 'default';",
+        // 存量行 / 历史脏数据统一兜底到默认分组（幂等）。
+        "UPDATE assets SET strategy_group_id = 'default' WHERE strategy_group_id IS NULL OR strategy_group_id = '' OR strategy_group_id NOT IN (SELECT id FROM strategy_groups);",
         ]),
     ]
 }

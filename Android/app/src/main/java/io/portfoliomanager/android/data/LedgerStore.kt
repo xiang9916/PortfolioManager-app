@@ -7,6 +7,7 @@ import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.Quote
+import io.portfoliomanager.android.domain.StrategyGroup
 
 /** MainViewModel 所需的账本读写边界；生产实现为 LedgerRepository，JVM 单测可注入内存实现。 */
 interface LedgerStore {
@@ -38,4 +39,18 @@ interface LedgerStore {
     fun exportHoldingsCsv(): String
     fun importCsvBytes(bytes: ByteArray, defaultAccountId: Long): CsvImportReport
     fun importBudgetXlsxBytes(bytes: ByteArray, clearLedger: Boolean = false): XlsxImportReport
+    /** 策略分组与手动排序能力；JVM 单测的轻量假存储可按需覆盖。 */
+    fun saveStrategyGroup(group: StrategyGroup) { throw UnsupportedOperationException("saveStrategyGroup") }
+    fun deleteStrategyGroup(id: String) { throw UnsupportedOperationException("deleteStrategyGroup") }
+    fun reorderStrategyGroups(orderedIds: List<String>) {
+        throw UnsupportedOperationException("reorderStrategyGroups")
+    }
+    fun assignAssetsToStrategyGroup(assetKeys: List<String>, groupId: String) {
+        throw UnsupportedOperationException("assignAssetsToStrategyGroup")
+    }
+    fun reorderAccounts(orderedAccountIds: List<Long>) { throw UnsupportedOperationException("reorderAccounts") }
+    fun reorderAssets(orderedAssetKeys: List<String>) { throw UnsupportedOperationException("reorderAssets") }
+    fun exportAssetOnlyJson(): ByteArray = throw UnsupportedOperationException("exportAssetOnlyJson")
+    fun overwriteAssetsFromSyncJson(bytes: ByteArray, createAutoBackup: Boolean = true): AssetSyncPreview =
+        throw UnsupportedOperationException("overwriteAssetsFromSyncJson")
 }

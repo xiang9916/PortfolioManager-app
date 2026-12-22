@@ -166,6 +166,8 @@ fun accountTypeLabel(type: AccountType): String = when (type) {
     AccountType.CREDIT -> "信用卡"
     AccountType.EWALLET -> "电子钱包"
     AccountType.BROKERAGE -> "证券账户"
+    AccountType.RECEIVABLE -> "应收"
+    AccountType.PAYABLE -> "应付"
 }
 
 /** 账户类型徽标文字：单字，避免依赖未内置的扩展图标。 */
@@ -175,6 +177,8 @@ fun accountTypeGlyph(type: AccountType): String = when (type) {
     AccountType.CREDIT -> "信"
     AccountType.EWALLET -> "钱"
     AccountType.BROKERAGE -> "券"
+    AccountType.RECEIVABLE -> "收"
+    AccountType.PAYABLE -> "付"
 }
 
 fun poolLabel(pool: Pool): String = if (pool == Pool.DOMESTIC) "境内" else "境外"

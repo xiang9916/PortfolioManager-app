@@ -36,11 +36,23 @@ public final class Database {
         try exec("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         let current = currentSchemaVersion()
         for (v, statements) in Schema.migrations where v > current {
-            for sql in statements { try exec(sql) }
+            for sql in statements {
+                do {
+                    try exec(sql)
+                } catch let error as DatabaseError {
+                    // SQLite 的 ALTER TABLE ADD COLUMN 没有 IF NOT EXISTS。
+                    // 旧测试/降级快照可能先有列再回退版本号；已存在的列直接跳过，保持迁移幂等。
+                    if case .exec(let message) = error, message.contains("duplicate column name") {
+                        continue
+                    }
+                    throw error
+                }
+            }
             try exec("INSERT OR REPLACE INTO schema_meta(key, value) VALUES('version', '" + String(v) + "')")
         }
         // 数据归一放在结构迁移之后：幂等，且不占 Schema 版本号（见方法注释）。
         try normalizeAssetClassification()
+        try normalizeStrategyGroupAssignments()
     }
 
     /// Read the persisted schema version (0 for a brand-new / empty DB).
@@ -155,13 +167,15 @@ public final class Database {
         // UPSERT (not REPLACE): re-importing an existing asset must NOT reset its
         // manual sort_order — only the insert path uses the provided value.
         let sql = """
-        INSERT INTO assets(key, name, ticker, market, asset_class, pool, currency, source, fee_rate, sort_order)
-        VALUES(?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO assets(key, name, ticker, market, asset_class, pool, currency, source, fee_rate, sort_order, strategy_group_id)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(key) DO UPDATE SET
             name=excluded.name, ticker=excluded.ticker, market=excluded.market,
             asset_class=excluded.asset_class, pool=excluded.pool, currency=excluded.currency,
-            source=excluded.source, fee_rate=excluded.fee_rate
+            source=excluded.source, fee_rate=excluded.fee_rate,
+            strategy_group_id=excluded.strategy_group_id
         """
+        let validGroups = Set((try fetchStrategyGroups()).map(\.id)).union([StrategyGroup.defaultId])
         try inTransaction {
             let stmt = try prepared(sql)
             defer { sqlite3_finalize(stmt) }
@@ -181,6 +195,8 @@ public final class Database {
                 // before sort_order existed carry no value: bind 0 ("unsorted",
                 // falls back to key order) instead of NULL.
                 bindDouble(stmt, 10, a.sortOrder ?? 0)
+                let groupId = validGroups.contains(a.strategyGroupId) ? a.strategyGroupId : StrategyGroup.defaultId
+                bindText(stmt, 11, groupId)
                 try stepAndReset(stmt)
             }
         }
@@ -261,6 +277,9 @@ public final class Database {
                       "snapshots", "assets", "fx_rates"] {
                 try exec("DELETE FROM " + t)
             }
+            // 策略分组属于资产域：清掉自定义分组，但系统内置默认分组必须保留。
+            try exec("DELETE FROM strategy_groups WHERE id != '" + StrategyGroup.defaultId + "'")
+            try ensureDefaultStrategyGroupInTransaction()
         }
     }
 
@@ -504,7 +523,7 @@ public final class Database {
     }
 
     public func fetchAssets() throws -> [Asset] {
-        let sql = "SELECT id, key, name, ticker, market, asset_class, pool, currency, source, fee_rate, sort_order FROM assets ORDER BY sort_order, key"
+        let sql = "SELECT id, key, name, ticker, market, asset_class, pool, currency, source, fee_rate, sort_order, strategy_group_id FROM assets ORDER BY sort_order, key"
         let stmt = try prepared(sql)
         defer { sqlite3_finalize(stmt) }
         var out: [Asset] = []
@@ -515,6 +534,7 @@ public final class Database {
             let currency = String(cString: sqlite3_column_text(stmt, 7))
             // 市场是闭集、池是派生量：一律经 AssetIdentity（ADR 0010），不信任 assets.pool 列。
             let identity = AssetIdentity(key: key, ticker: ticker, marketRaw: marketRaw, currency: currency)
+            let group = colText(stmt, 11) ?? StrategyGroup.defaultId
             out.append(Asset(
                 id: sqlite3_column_int64(stmt, 0),
                 key: key,
@@ -526,7 +546,8 @@ public final class Database {
                 currency: currency,
                 source: colText(stmt, 8),
                 feeRate: colDouble(stmt, 9),
-                sortOrder: colDouble(stmt, 10)))
+                sortOrder: colDouble(stmt, 10),
+                strategyGroupId: group.isEmpty ? StrategyGroup.defaultId : group))
         }
         return out
     }
@@ -565,6 +586,241 @@ public final class Database {
                 bindText(up, 3, p.key)
                 try stepAndReset(up)
             }
+        }
+    }
+
+    // MARK: - 策略分组 (ADR 0014)
+
+    public func fetchStrategyGroups() throws -> [StrategyGroup] {
+        let sql = "SELECT id, name, icon, sort_order, is_default FROM strategy_groups ORDER BY is_default ASC, sort_order ASC, name ASC"
+        let stmt = try prepared(sql)
+        defer { sqlite3_finalize(stmt) }
+        var out: [StrategyGroup] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let id = colText(stmt, 0) ?? StrategyGroup.defaultId
+            out.append(StrategyGroup(
+                id: id,
+                name: colText(stmt, 1) ?? "",
+                icon: colText(stmt, 2) ?? StrategyGroup.defaultIcon,
+                sortOrder: colDouble(stmt, 3) ?? 0,
+                isDefault: sqlite3_column_int64(stmt, 4) != 0 || id == StrategyGroup.defaultId))
+        }
+        return out
+    }
+
+    private func strategyGroupExists(id: String) throws -> Bool {
+        let stmt = try prepared("SELECT 1 FROM strategy_groups WHERE id = ? LIMIT 1")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, id)
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
+    private func nextCustomStrategyGroupSortOrder() throws -> Double {
+        let stmt = try prepared("SELECT MAX(sort_order) FROM strategy_groups WHERE id != ?")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, StrategyGroup.defaultId)
+        guard sqlite3_step(stmt) == SQLITE_ROW, sqlite3_column_type(stmt, 0) != SQLITE_NULL else { return 0 }
+        return sqlite3_column_double(stmt, 0) + 1
+    }
+
+    private func ensureDefaultStrategyGroupInTransaction() throws {
+        try exec("INSERT OR IGNORE INTO strategy_groups(id, name, icon, sort_order, is_default) VALUES('default', '默认分组', 'folder', 999999, 1)")
+    }
+
+    public func ensureDefaultStrategyGroup() throws {
+        try ensureDefaultStrategyGroupInTransaction()
+    }
+
+    /// 新建/更新策略分组。新建自定义分组未指定 sortOrder（默认 0）时排到已有自定义分组之后、默认分组之前。
+    public func upsertStrategyGroup(_ group: StrategyGroup) throws {
+        var g = group
+        if g.id == StrategyGroup.defaultId {
+            g = StrategyGroup.defaultGroup
+        } else {
+            g.isDefault = false
+            if g.icon.isEmpty { g.icon = StrategyGroup.defaultIcon }
+            let exists = try strategyGroupExists(id: g.id)
+            if !exists && g.sortOrder == 0 {
+                g.sortOrder = try nextCustomStrategyGroupSortOrder()
+            }
+        }
+        let stmt = try prepared("""
+            INSERT INTO strategy_groups(id, name, icon, sort_order, is_default)
+            VALUES(?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name, icon=excluded.icon,
+                sort_order=excluded.sort_order, is_default=excluded.is_default
+            """)
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, g.id)
+        bindText(stmt, 2, g.name)
+        bindText(stmt, 3, g.icon)
+        sqlite3_bind_double(stmt, 4, g.sortOrder)
+        sqlite3_bind_int(stmt, 5, g.isDefault ? 1 : 0)
+        try stepOnce(stmt)
+    }
+
+    /// 删除自定义策略分组；禁止删除默认分组，组内标的先回退到默认分组。
+    public func deleteStrategyGroup(id: String) throws {
+        guard id != StrategyGroup.defaultId else {
+            throw DatabaseError.exec("cannot delete default strategy group")
+        }
+        try inTransaction {
+            let update = try prepared("UPDATE assets SET strategy_group_id = ? WHERE strategy_group_id = ?")
+            defer { sqlite3_finalize(update) }
+            bindText(update, 1, StrategyGroup.defaultId)
+            bindText(update, 2, id)
+            try stepAndReset(update)
+            let del = try prepared("DELETE FROM strategy_groups WHERE id = ?")
+            defer { sqlite3_finalize(del) }
+            bindText(del, 1, id)
+            try stepAndReset(del)
+        }
+    }
+
+    /// 按传入 id 顺序批量更新自定义分组的 sort_order（默认分组固定排在最后）。
+    public func reorderStrategyGroups(ids: [String]) throws {
+        try inTransaction {
+            let stmt = try prepared("UPDATE strategy_groups SET sort_order = ? WHERE id = ?")
+            defer { sqlite3_finalize(stmt) }
+            for (index, id) in ids.enumerated() where id != StrategyGroup.defaultId {
+                sqlite3_bind_double(stmt, 1, Double(index))
+                bindText(stmt, 2, id)
+                try stepAndReset(stmt)
+            }
+        }
+    }
+
+    /// 批量设置标的所属策略分组。
+    public func assignAssetsToStrategyGroup(assetKeys: [String], groupId: String) throws {
+        let exists: Bool
+        if groupId == StrategyGroup.defaultId {
+            exists = true
+        } else {
+            exists = try strategyGroupExists(id: groupId)
+        }
+        guard exists else {
+            throw DatabaseError.exec("unknown strategy group: \(groupId)")
+        }
+        guard !assetKeys.isEmpty else { return }
+        try inTransaction {
+            let stmt = try prepared("UPDATE assets SET strategy_group_id = ? WHERE key = ?")
+            defer { sqlite3_finalize(stmt) }
+            for key in assetKeys {
+                bindText(stmt, 1, groupId)
+                bindText(stmt, 2, key)
+                try stepAndReset(stmt)
+            }
+        }
+    }
+
+    /// 幂等：把空值 / 指向不存在分组的 assets.strategy_group_id 归回默认分组。
+    public func normalizeStrategyGroupAssignments() throws {
+        try ensureDefaultStrategyGroupInTransaction()
+        try exec("UPDATE assets SET strategy_group_id = 'default' WHERE strategy_group_id IS NULL OR strategy_group_id = '' OR strategy_group_id NOT IN (SELECT id FROM strategy_groups)")
+    }
+
+    /// 资产域专用全量覆盖（局域网同步导入）：只动 7 张投资资产表，财务分析 / 快照保持不动。
+    public func replaceAssetOnlyData(strategyGroups: [StrategyGroup],
+                                     assets: [Asset],
+                                     holdings: [Holding],
+                                     fxRates: [FxRate],
+                                     quotes: [Quote],
+                                     dividends: [DividendRecord],
+                                     dividendMetas: [DividendFetchMeta]) throws {
+        try inTransaction {
+            for t in ["holdings", "quotes", "fx_rates", "dividends", "dividend_fetch_meta",
+                      "assets", "strategy_groups"] {
+                try exec("DELETE FROM " + t)
+            }
+
+            let gStmt = try prepared("INSERT OR REPLACE INTO strategy_groups(id, name, icon, sort_order, is_default) VALUES(?,?,?,?,?)")
+            defer { sqlite3_finalize(gStmt) }
+            for g in strategyGroups where !g.id.isEmpty && g.id != StrategyGroup.defaultId {
+                bindText(gStmt, 1, g.id)
+                bindText(gStmt, 2, g.name)
+                bindText(gStmt, 3, g.icon.isEmpty ? StrategyGroup.defaultIcon : g.icon)
+                sqlite3_bind_double(gStmt, 4, g.sortOrder)
+                sqlite3_bind_int(gStmt, 5, 0)
+                try stepAndReset(gStmt)
+            }
+            try ensureDefaultStrategyGroupInTransaction()
+
+            let validGroups = Set(strategyGroups.map(\.id)).union([StrategyGroup.defaultId])
+            let aStmt = try prepared("""
+                INSERT OR REPLACE INTO assets(key, name, ticker, market, asset_class, pool, currency, source, fee_rate, sort_order, strategy_group_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                """)
+            defer { sqlite3_finalize(aStmt) }
+            for a in assets {
+                bindText(aStmt, 1, a.key)
+                bindText(aStmt, 2, a.name)
+                bindText(aStmt, 3, a.ticker)
+                bindText(aStmt, 4, a.market?.rawValue)
+                bindText(aStmt, 5, a.assetClass)
+                bindText(aStmt, 6, a.pool.rawValue)
+                bindText(aStmt, 7, a.currency)
+                bindText(aStmt, 8, a.source)
+                bindDouble(aStmt, 9, a.feeRate)
+                bindDouble(aStmt, 10, a.sortOrder ?? 0)
+                bindText(aStmt, 11, validGroups.contains(a.strategyGroupId) ? a.strategyGroupId : StrategyGroup.defaultId)
+                try stepAndReset(aStmt)
+            }
+
+            let hStmt = try prepared("INSERT OR REPLACE INTO holdings(asset_key, quantity, cost_basis, currency, as_of_date) VALUES(?,?,?,?,?)")
+            defer { sqlite3_finalize(hStmt) }
+            for h in holdings {
+                bindText(hStmt, 1, h.assetKey)
+                sqlite3_bind_double(hStmt, 2, h.quantity)
+                sqlite3_bind_double(hStmt, 3, h.costBasis)
+                bindText(hStmt, 4, h.currency)
+                bindText(hStmt, 5, h.asOfDate)
+                try stepAndReset(hStmt)
+            }
+
+            let fStmt = try prepared("INSERT OR REPLACE INTO fx_rates(currency, rate_to_cny, as_of_date, source) VALUES(?,?,?,?)")
+            defer { sqlite3_finalize(fStmt) }
+            for r in fxRates {
+                bindText(fStmt, 1, r.currency)
+                sqlite3_bind_double(fStmt, 2, r.rateToCny)
+                bindText(fStmt, 3, r.asOfDate)
+                bindText(fStmt, 4, r.source)
+                try stepAndReset(fStmt)
+            }
+
+            let qStmt = try prepared("INSERT OR REPLACE INTO quotes(asset_key, price, date, currency, source) VALUES(?,?,?,?,?)")
+            defer { sqlite3_finalize(qStmt) }
+            for q in quotes {
+                bindText(qStmt, 1, q.symbol)
+                sqlite3_bind_double(qStmt, 2, q.price)
+                bindText(qStmt, 3, q.date)
+                bindText(qStmt, 4, q.currency ?? "CNY")
+                bindText(qStmt, 5, q.source)
+                try stepAndReset(qStmt)
+            }
+
+            let dStmt = try prepared("INSERT OR REPLACE INTO dividends(asset_key, ex_date, amount, currency, source) VALUES(?,?,?,?,?)")
+            defer { sqlite3_finalize(dStmt) }
+            for d in dividends {
+                bindText(dStmt, 1, d.assetKey)
+                bindText(dStmt, 2, d.exDate)
+                sqlite3_bind_double(dStmt, 3, d.amount)
+                bindText(dStmt, 4, d.currency)
+                bindText(dStmt, 5, d.source)
+                try stepAndReset(dStmt)
+            }
+
+            let mStmt = try prepared("INSERT OR REPLACE INTO dividend_fetch_meta(asset_key, status, source, fetched_at) VALUES(?,?,?,?)")
+            defer { sqlite3_finalize(mStmt) }
+            for m in dividendMetas {
+                bindText(mStmt, 1, m.assetKey)
+                bindText(mStmt, 2, m.status.rawValue)
+                bindText(mStmt, 3, m.source)
+                bindText(mStmt, 4, m.fetchedAt)
+                try stepAndReset(mStmt)
+            }
+
+            try exec("UPDATE assets SET strategy_group_id = 'default' WHERE strategy_group_id IS NULL OR strategy_group_id = '' OR strategy_group_id NOT IN (SELECT id FROM strategy_groups)")
         }
     }
 
@@ -796,5 +1052,12 @@ public final class Database {
                 ts: String(cString: sqlite3_column_text(stmt, 6))))
         }
         return out
+    }
+}
+
+extension Database {
+    /// 聚合查询与 Repository 同源（供只持有 Database 的调用方使用）。
+    public func fetchStrategyGroupSummaries() throws -> [StrategyGroupSummary] {
+        try Repository(db: self).fetchStrategyGroupSummaries()
     }
 }

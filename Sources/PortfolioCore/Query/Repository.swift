@@ -55,11 +55,41 @@ public struct AssetPerspectiveRow: Codable, Hashable, Identifiable {
     public let latestDate: String?
     /// 手动排序序号 (资产明细拖动排序).
     public let sortOrder: Double
+    /// 策略分组归属与展示信息（ADR 0014）。
+    public let strategyGroupId: String
+    public let strategyGroupName: String
+    public let strategyGroupIcon: String
     /// 股息派生块 (前年/去年/今年预计/今年已发生 + 来源与抓取时间).
     /// nil = 该标的既无资产行也无持仓 (理论上不出现)。
     public let dividend: AssetDividend?
     public var id: String { assetKey }
+
+    public init(assetKey: String, name: String, assetClass: String,
+                market: AssetMarket?, pool: Pool, currency: String,
+                value: Double, valueCny: Double, costCny: Double,
+                unrealizedPnl: Double, returnRate: Double, quantity: Double,
+                costBasis: Double, weight: Double, latestPrice: Double?,
+                latestDate: String?, sortOrder: Double,
+                strategyGroupId: String = StrategyGroup.defaultId,
+                strategyGroupName: String = StrategyGroup.defaultName,
+                strategyGroupIcon: String = StrategyGroup.defaultIcon,
+                dividend: AssetDividend?) {
+        self.assetKey = assetKey; self.name = name; self.assetClass = assetClass
+        self.market = market; self.pool = pool; self.currency = currency
+        self.value = value; self.valueCny = valueCny; self.costCny = costCny
+        self.unrealizedPnl = unrealizedPnl; self.returnRate = returnRate
+        self.quantity = quantity; self.costBasis = costBasis; self.weight = weight
+        self.latestPrice = latestPrice; self.latestDate = latestDate
+        self.sortOrder = sortOrder
+        self.strategyGroupId = strategyGroupId
+        self.strategyGroupName = strategyGroupName
+        self.strategyGroupIcon = strategyGroupIcon
+        self.dividend = dividend
+    }
 }
+
+/// 需求文档中的简称；与 AssetPerspectiveRow 是同一类型。
+public typealias AssetPerspective = AssetPerspectiveRow
 
 /// 能力4 财务分析: 个人资产/收益结构底稿 (组合级).
 public struct FinancialAnalysis: Codable, Hashable {
@@ -256,14 +286,77 @@ public final class Repository {
         return FocusComposer.compose(series: series, candleCount: candleCount)
     }
 
+    // MARK: 策略分组 (ADR 0014)
+
+    public func fetchStrategyGroups() throws -> [StrategyGroup] {
+        try db.fetchStrategyGroups()
+    }
+
+    public func upsertStrategyGroup(_ group: StrategyGroup) throws {
+        try db.upsertStrategyGroup(group)
+    }
+
+    public func deleteStrategyGroup(id: String) throws {
+        try db.deleteStrategyGroup(id: id)
+    }
+
+    public func reorderStrategyGroups(ids: [String]) throws {
+        try db.reorderStrategyGroups(ids: ids)
+    }
+
+    public func assignAssetsToStrategyGroup(assetKeys: [String], groupId: String) throws {
+        try db.assignAssetsToStrategyGroup(assetKeys: assetKeys, groupId: groupId)
+    }
+
+    private func strategyGroupsByID() -> [String: StrategyGroup] {
+        let groups = (try? db.fetchStrategyGroups()) ?? []
+        var map = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
+        if map[StrategyGroup.defaultId] == nil {
+            map[StrategyGroup.defaultId] = StrategyGroup.defaultGroup
+        }
+        return map
+    }
+
+    private func resolveStrategyGroup(id: String, in map: [String: StrategyGroup]) -> StrategyGroup {
+        map[id] ?? map[StrategyGroup.defaultId] ?? StrategyGroup.defaultGroup
+    }
+
+    /// 按策略分组汇总市值 / 成本 / 未实现资本利得 / 权重 / 标的列表。
+    /// 无持仓的默认分组保留在结果里（`count == 0 && isDefault`），由视图决定是否隐藏。
+    public func fetchStrategyGroupSummaries(valuation: PortfolioValuation? = nil) throws -> [StrategyGroupSummary] {
+        let groups = try fetchStrategyGroups()
+        let rows = try fetchAssetPerspectives(valuation: valuation)
+        var byGroup: [String: [AssetPerspectiveRow]] = [:]
+        for row in rows { byGroup[row.strategyGroupId, default: []].append(row) }
+        return groups.map { group in
+            let assets = byGroup[group.id] ?? []
+            let marketValue = assets.reduce(0.0) { $0 + $1.valueCny }
+            let cost = assets.reduce(0.0) { $0 + $1.costCny }
+            let unrealized = assets.reduce(0.0) { $0 + $1.unrealizedPnl }
+            let weight = assets.reduce(0.0) { $0 + $1.weight }
+            return StrategyGroupSummary(
+                id: group.id, name: group.name, icon: group.icon,
+                sortOrder: group.sortOrder, isDefault: group.isDefault,
+                marketValue: marketValue, cost: cost,
+                unrealizedPnl: unrealized, weight: weight,
+                assetCount: assets.count, assets: assets)
+        }
+    }
+
     // MARK: 模块2 — asset perspective
 
     public func fetchAssetPerspectives(valuation: PortfolioValuation? = nil) throws -> [AssetPerspectiveRow] {
         let v = try resolve(valuation)
         let divInputs = dividendInputs()
+        let groups = strategyGroupsByID()
+        let assetGroups = Dictionary(uniqueKeysWithValues: ((try? db.fetchAssets()) ?? []).map {
+            ($0.key, $0.strategyGroupId)
+        })
 
         return v.positions.compactMap { p -> AssetPerspectiveRow? in
             guard p.hasAsset else { return nil }
+            let assignedId = assetGroups[p.assetKey] ?? StrategyGroup.defaultId
+            let group = resolveStrategyGroup(id: assignedId, in: groups)
             return AssetPerspectiveRow(
                 assetKey: p.assetKey,
                 name: p.name,
@@ -282,6 +375,9 @@ public final class Repository {
                 latestPrice: p.priceLocal,
                 latestDate: p.priceDate,
                 sortOrder: p.sortOrder,
+                strategyGroupId: group.id,
+                strategyGroupName: group.name,
+                strategyGroupIcon: group.icon,
                 dividend: assetDividend(assetKey: p.assetKey, quantity: p.quantity,
                                         currency: p.currency, fxRate: p.fxRate,
                                         market: p.market, inputs: divInputs))

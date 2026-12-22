@@ -16,6 +16,7 @@ data class Asset(
     val source: String? = null,
     val feeRate: Double? = null,
     val sortOrder: Double? = null,
+    val strategyGroupId: String = StrategyGroup.DEFAULT_ID,
 )
 
 /** 持仓（Schema v10 holdings 行）。costBasis 为 holding 币种口径的总成本。 */

@@ -16,7 +16,12 @@ public final class BackupManager {
     public func createBackup(reason: String = "manual") throws -> URL {
         try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
         let ts = Self.timestamp()
-        let dest = backupDir.appendingPathComponent("portfolio-" + ts + ".db")
+        var dest = backupDir.appendingPathComponent("portfolio-" + ts + ".db")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            dest = backupDir.appendingPathComponent("portfolio-" + ts + "-" + String(suffix) + ".db")
+            suffix += 1
+        }
         // Checkpoint so the main file is consistent, then copy.
         try db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: db.path), to: dest)
@@ -37,14 +42,21 @@ public final class BackupManager {
         try FileManager.default.copyItem(at: backup, to: URL(fileURLWithPath: db.path))
     }
 
+    /// 覆盖同步前自动留存本地快照（ADR 0015）。
+    @discardableResult
+    public func createSnapshot(reason: String = "asset-sync") throws -> URL {
+        try createBackup(reason: reason)
+    }
+
     /// Export small tables to JSON for portability / audit.
     public func exportJSON(to url: URL) throws {
         var out: [String: Any] = [:]
         out["schema_version"] = Schema.version
-        // Full asset row (incl. market/source/fee_rate/sort_order) so an
+        // Full asset row (incl. market/source/fee_rate/sort_order/strategy_group_id) so an
         // export → import roundtrip loses nothing; older backups that lack the
         // extra fields still import (missing keys decode as nil → defaults).
-        out["assets"] = try queryRows("SELECT key, name, ticker, market, asset_class, pool, currency, source, fee_rate, sort_order FROM assets ORDER BY key")
+        out["strategy_groups"] = try queryRows("SELECT id, name, icon, sort_order, is_default FROM strategy_groups ORDER BY is_default ASC, sort_order ASC, name ASC")
+        out["assets"] = try queryRows("SELECT key, name, ticker, market, asset_class, pool, currency, source, fee_rate, sort_order, strategy_group_id FROM assets ORDER BY key")
         out["holdings"] = try queryRows("SELECT asset_key, quantity, cost_basis, currency, as_of_date FROM holdings ORDER BY asset_key")
         out["snapshots"] = try queryRows("SELECT date, total_value, domestic_value, overseas_value FROM snapshots ORDER BY date")
         out["income_periods"] = try queryRows("SELECT id, period, period_end, dividends, realized_pnl, source FROM income_periods ORDER BY period_end")
@@ -55,6 +67,62 @@ public final class BackupManager {
         out["dividend_fetch_meta"] = try queryRows("SELECT asset_key, status, source, fetched_at FROM dividend_fetch_meta ORDER BY asset_key")
         let data = try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: url)
+    }
+
+    // MARK: - 资产专用导出 / 导入（局域网扫码覆盖，ADR 0015）
+
+    private func assetOnlyPayload() throws -> [String: Any] {
+        var out: [String: Any] = [:]
+        out["schema_version"] = Schema.version
+        out["exported_at"] = AssetOnlyJSONCodec.exportedAtString()
+        out["device_name"] = AssetOnlyJSONCodec.currentDeviceName()
+        out["strategy_groups"] = try queryRows("SELECT id, name, icon, sort_order, is_default FROM strategy_groups ORDER BY is_default ASC, sort_order ASC, name ASC")
+        out["assets"] = try queryRows("SELECT key, name, ticker, market, asset_class, pool, currency, source, fee_rate, sort_order, strategy_group_id FROM assets ORDER BY key")
+        out["holdings"] = try queryRows("SELECT asset_key, quantity, cost_basis, currency, as_of_date FROM holdings ORDER BY asset_key")
+        out["quotes"] = try queryRows("SELECT asset_key, price, date, currency, source FROM quotes ORDER BY asset_key")
+        out["fx_rates"] = try queryRows("SELECT currency, rate_to_cny, as_of_date, source FROM fx_rates ORDER BY currency")
+        out["dividends"] = try queryRows("SELECT asset_key, ex_date, amount, currency, source FROM dividends ORDER BY asset_key, ex_date")
+        out["dividend_fetch_meta"] = try queryRows("SELECT asset_key, status, source, fetched_at FROM dividend_fetch_meta ORDER BY asset_key")
+        return out
+    }
+
+    /// 仅导出双端共有的 7 张投资资产表（不包含财务分析 / 快照）。
+    public func exportAssetOnlyJSON() throws -> Data {
+        let out = try assetOnlyPayload()
+        return try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    /// 覆盖前预览：来源设备名 / 导出时间 / 标的数量 / 持仓数量 / 策略分组数量。
+    public func inspectAssetOnlyJSON(_ data: Data) throws -> AssetSyncPreview {
+        try AssetOnlyJSONCodec.preview(data)
+    }
+
+    /// 仅全量覆盖 7 张投资资产表；财务分析 / 快照保持不动。autoBackup 时先留存本地快照。
+    public func importAssetOnlyJSON(_ data: Data, autoBackup: Bool = true) throws -> AssetSyncSummary {
+        let parsed = try AssetOnlyJSONCodec.parse(data)
+        var backupPath: String?
+        if autoBackup {
+            let snap = try createSnapshot(reason: "asset-sync")
+            backupPath = snap.path
+        }
+        try db.replaceAssetOnlyData(
+            strategyGroups: parsed.strategyGroups,
+            assets: parsed.assets,
+            holdings: parsed.holdings,
+            fxRates: parsed.fxRates,
+            quotes: parsed.quotes,
+            dividends: parsed.dividends,
+            dividendMetas: parsed.dividendMetas)
+        let groupCount = (try? db.fetchStrategyGroups().count) ?? parsed.strategyGroups.count
+        return AssetSyncSummary(
+            assetCount: parsed.assets.count,
+            holdingCount: parsed.holdings.count,
+            strategyGroupCount: groupCount,
+            quoteCount: parsed.quotes.count,
+            fxRateCount: parsed.fxRates.count,
+            dividendCount: parsed.dividends.count,
+            dividendFetchMetaCount: parsed.dividendMetas.count,
+            backupPath: backupPath)
     }
 
     private func queryRows(_ sql: String) throws -> [[String: Any]] {
@@ -96,29 +164,22 @@ public final class BackupManager {
             throw DatabaseError.exec("invalid JSON root (expected object)")
         }
 
-        if let rows = obj["assets"] as? [[String: Any]] {
-            var assets: [Asset] = []
-            for r in rows {
-                guard let key = asString(r["key"]), let name = asString(r["name"]) else { continue }
-                let ticker = asString(r["ticker"])
-                let currency = asString(r["currency"]) ?? "CNY"
-                // 兼容旧备份：pool 里的 'cross'（已废除）与自由文本 market 一律按
-                // 「market 归一 → ticker 推断 → 币种回退」重新解析（Q20=C / Q32）。
-                let marketRaw = asString(r["market"])
-                let identity = AssetIdentity(key: key, ticker: ticker,
-                                             marketRaw: marketRaw, currency: currency)
-                assets.append(Asset(key: key, name: name,
-                                    ticker: ticker,
-                                    market: identity.market,
-                                    assetClass: asString(r["asset_class"]),
-                                    pool: identity.pool,
-                                    currency: currency,
-                                    source: asString(r["source"]),
-                                    feeRate: asDouble(r["fee_rate"]),
-                                    sortOrder: asDouble(r["sort_order"])))
+        if let rows = obj["strategy_groups"] as? [[String: Any]] {
+            for group in AssetOnlyJSONCodec.parseStrategyGroups(rows) {
+                try db.upsertStrategyGroup(group)
             }
+        }
+        // 旧版 v10 备份没有 strategy_groups 表：兜底保留 / 补回默认分组。
+        try db.ensureDefaultStrategyGroup()
+
+        if let rows = obj["assets"] as? [[String: Any]] {
+            // 兼容旧备份：pool 里的 'cross'（已废除）与自由文本 market 一律按
+            // 「market 归一 → ticker 推断 → 币种回退」重新解析（Q20=C / Q32）。
+            // 缺少 strategy_group_id 时兜底归入默认分组（v10 → v11）。
+            let assets = AssetOnlyJSONCodec.parseAssets(rows)
             if !assets.isEmpty { try db.upsertAssets(assets) }
         }
+        try db.normalizeStrategyGroupAssignments()
 
         if let rows = obj["holdings"] as? [[String: Any]] {
             var holdings: [Holding] = []

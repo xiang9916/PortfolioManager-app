@@ -4,9 +4,13 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Immutable
 import io.portfoliomanager.android.data.AppSnapshot
+import io.portfoliomanager.android.data.AssetSyncPreview
 import io.portfoliomanager.android.data.CsvImportReport
 import io.portfoliomanager.android.data.JsonImportReport
+import io.portfoliomanager.android.data.LanSyncClient
+import io.portfoliomanager.android.data.LanSyncQrPayload
 import io.portfoliomanager.android.data.LedgerStore
+import io.portfoliomanager.android.data.PortfolioBackupCodec
 import io.portfoliomanager.android.data.XlsxImportReport
 import io.portfoliomanager.android.data.market.AssetLookupResult
 import io.portfoliomanager.android.data.market.MarketDataClient
@@ -29,6 +33,7 @@ import io.portfoliomanager.android.domain.MonthlySummary
 import io.portfoliomanager.android.domain.NetWorthSummary
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.SecuritiesValuation
+import io.portfoliomanager.android.domain.StrategyGroup
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.domain.ValuationEngine
@@ -273,6 +278,9 @@ data class MainUiState(
     val syncingMarket: Boolean = false,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null,
+    /** 局域网同步：最近一次从 Mac 拉取的资产摘要（等待用户确认覆盖）。 */
+    val lanSyncPreview: AssetSyncPreview? = null,
+    val lanSyncBusy: Boolean = false,
     /** 预先在后台（或构造时）算好的派生索引；UI-only copy 直接继承同一引用。 */
     val derivedIndex: SnapshotDerivedIndex = SnapshotDerivedIndex.derive(
         snapshot = snapshot,
@@ -310,6 +318,8 @@ data class MainUiState(
 
     /** 总净资产汇总（展示币种净资产 + 证券持仓估值 + 账户余额）。 */
     val netWorthSummary: NetWorthSummary get() = activeDerivedIndex.netWorthSummary
+    /** 当前策略分组（默认分组始终存在）。 */
+    val strategyGroups: List<StrategyGroup> get() = snapshot.strategyGroups
     val accountBalances: AccountBalances get() = netWorthSummary.accountBalances
     val portfolioValuation: SecuritiesValuation get() = netWorthSummary.securities
     val monthlyStats: MonthlySummary get() = activeDerivedIndex.monthlyStats
@@ -329,8 +339,11 @@ data class MainUiState(
         netWorthSummary.cashCny + netWorthSummary.savingsCny +
             netWorthSummary.eWalletCny + netWorthSummary.brokerageCashCny
 
-    /** 总负债（信用卡欠款，折 CNY）。 */
-    val totalDebtCny: Double get() = netWorthSummary.creditCardDebtCny
+    /** 应收账户余额（折 CNY）。 */
+    val totalReceivableCny: Double get() = netWorthSummary.receivableCny
+
+    /** 总负债（信用卡欠款 + 应付欠款，折 CNY）。 */
+    val totalDebtCny: Double get() = netWorthSummary.totalLiabilitiesCny
 
     /** 任意涉及的币种缺汇率时提示，按 1:1 估算。 */
     val missingFxCurrencies: Set<String> get() = activeDerivedIndex.missingFxCurrencies
@@ -379,6 +392,10 @@ class MainViewModel(
     val uiState: StateFlow<MainUiState> get() = state
     @Volatile
     private var closed: Boolean = false
+    @Volatile
+    private var pendingLanSyncBytes: ByteArray? = null
+    @Volatile
+    private var pendingLanSyncPayload: LanSyncQrPayload? = null
 
     private fun initialState(): MainUiState {
         val todayKey = today()
@@ -1252,6 +1269,222 @@ class MainViewModel(
             onDone = onDone,
         ) { repo ->
             repo.importBudgetXlsxBytes(bytes, clearLedger = clearLedger)
+        }
+    }
+
+    // ---- 策略分组与手动排序 ----
+
+    fun saveStrategyGroup(group: StrategyGroup, onDone: ((Result<Unit>) -> Unit)? = null) {
+        val id = group.id.trim()
+        if (id.isEmpty()) { rejected("策略分组 id 不能为空", onDone); return }
+        val name = group.name.trim()
+        if (name.isEmpty()) { rejected("策略分组名称不能为空", onDone); return }
+        val prepared = group.copy(id = id, name = name)
+        submit(
+            successMessage = { "已保存策略分组「$name」" },
+            onDone = onDone,
+        ) { repo -> repo.saveStrategyGroup(prepared) }
+    }
+
+    fun deleteStrategyGroup(id: String, onDone: ((Result<Unit>) -> Unit)? = null) {
+        val target = id.trim()
+        if (target.isEmpty() || target == StrategyGroup.DEFAULT_ID) {
+            rejected("默认策略分组不可删除", onDone)
+            return
+        }
+        submit(successMessage = { "已删除策略分组" }, onDone = onDone) { repo ->
+            repo.deleteStrategyGroup(target)
+        }
+    }
+
+    fun reorderStrategyGroups(orderedIds: List<String>, onDone: ((Result<Unit>) -> Unit)? = null) {
+        submit(successMessage = { "策略分组顺序已保存" }, onDone = onDone) { repo ->
+            repo.reorderStrategyGroups(orderedIds)
+        }
+    }
+
+    fun assignAssetsToStrategyGroup(
+        assetKeys: List<String>,
+        groupId: String,
+        onDone: ((Result<Unit>) -> Unit)? = null,
+    ) {
+        if (groupId.trim().isEmpty()) { rejected("请选择策略分组", onDone); return }
+        submit(successMessage = { "已更新资产策略分组" }, onDone = onDone) { repo ->
+            repo.assignAssetsToStrategyGroup(assetKeys, groupId.trim())
+        }
+    }
+
+    fun reorderAccounts(orderedIds: List<Long>, onDone: ((Result<Unit>) -> Unit)? = null) {
+        submit(successMessage = { "账户排序已保存" }, onDone = onDone) { repo ->
+            repo.reorderAccounts(orderedIds)
+        }
+    }
+
+    fun reorderAssets(orderedAssetKeys: List<String>, onDone: ((Result<Unit>) -> Unit)? = null) {
+        submit(successMessage = { "资产排序已保存" }, onDone = onDone) { repo ->
+            repo.reorderAssets(orderedAssetKeys)
+        }
+    }
+
+    // ---- 局域网扫码同步 (ADR 0015) ----
+
+    /** 解析二维码文本为局域网同步载荷；失败时返回带中文原因的 Result.failure。 */
+    fun parseLanSyncQr(text: String): Result<LanSyncQrPayload> {
+        if (text.isBlank()) {
+            val error = IllegalArgumentException("二维码内容为空")
+            reportError("同步二维码解析失败：${error.message}")
+            return Result.failure(error)
+        }
+        return try {
+            Result.success(LanSyncClient.parseQrPayload(text))
+        } catch (error: IllegalArgumentException) {
+            reportError("同步二维码解析失败：${error.message ?: "格式无效"}")
+            Result.failure(error)
+        }
+    }
+
+    /** 从 Mac 拉取资产 JSON 并校验摘要；原始字节仅在用户确认后用于覆盖。 */
+    fun fetchLanSyncPreview(
+        payload: LanSyncQrPayload,
+        onDone: ((Result<AssetSyncPreview>) -> Unit)? = null,
+    ) {
+        if (closed) {
+            onDone?.invoke(Result.failure(IllegalStateException("应用已关闭")))
+            return
+        }
+        if (payload.dir != LanSyncQrPayload.DIRECTION_MAC_TO_ANDROID) {
+            rejected("同步二维码方向不匹配，请扫描 Mac 端「发送到 Android」二维码", onDone)
+            return
+        }
+        _state.value = _state.value.copy(lanSyncBusy = true, errorMessage = null, lanSyncPreview = null)
+        networkExecutor.execute {
+            val outcome = runCatching {
+                val bytes = LanSyncClient.fetchAssetsFromMac(payload)
+                val preview = PortfolioBackupCodec.inspectAssetOnlyJson(bytes)
+                bytes to preview
+            }
+            post {
+                outcome.onSuccess { pair ->
+                    pendingLanSyncBytes = pair.first
+                    pendingLanSyncPayload = payload
+                    if (!closed) {
+                        _state.value = _state.value.copy(
+                            lanSyncBusy = false,
+                            lanSyncPreview = pair.second,
+                            errorMessage = null,
+                            snackbarMessage = "已读取 ${pair.second.deviceName.ifBlank { "Mac" }} 的资产，请确认覆盖本地投资资产",
+                        )
+                    }
+                    onDone?.invoke(Result.success(pair.second))
+                }
+                outcome.onFailure { error ->
+                    if (!closed) {
+                        _state.value = _state.value.copy(
+                            lanSyncBusy = false,
+                            errorMessage = "拉取资产失败：${error.userFacingMessage()}",
+                        )
+                    }
+                    onDone?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    /** 确认用最近拉取的 Mac 资产覆盖本地 7 张投资资产表（自动先备份完整 JSON）。 */
+    fun confirmLanSyncOverwriteFromMac(onDone: ((Result<AssetSyncPreview>) -> Unit)? = null) {
+        val bytes = pendingLanSyncBytes
+        if (bytes == null) {
+            rejected("请先读取 Mac 资产预览", onDone)
+            return
+        }
+        confirmLanSyncOverwriteFromMac(bytes, onDone)
+    }
+
+    fun confirmLanSyncOverwriteFromMac(
+        bytes: ByteArray,
+        onDone: ((Result<AssetSyncPreview>) -> Unit)? = null,
+    ) {
+        if (bytes.isEmpty()) { rejected("资产同步数据为空", onDone); return }
+        submit(
+            successMessage = { preview -> "已覆盖本地投资资产（${preview.assetCount} 项）" },
+            onDone = { result ->
+                if (result.isSuccess) {
+                    pendingLanSyncBytes = null
+                    pendingLanSyncPayload = null
+                    if (!closed) _state.value = _state.value.copy(lanSyncPreview = null, lanSyncBusy = false)
+                }
+                onDone?.invoke(result)
+            },
+        ) { repo -> repo.overwriteAssetsFromSyncJson(bytes, true) }
+    }
+
+    /** 导出当前 Android 投资资产并推送到 Mac，由 Mac 端确认覆盖。 */
+    fun pushLanSyncToMac(
+        payload: LanSyncQrPayload,
+        onDone: ((Result<Unit>) -> Unit)? = null,
+    ) {
+        if (closed) {
+            onDone?.invoke(Result.failure(IllegalStateException("应用已关闭")))
+            return
+        }
+        if (payload.dir != LanSyncQrPayload.DIRECTION_ANDROID_TO_MAC) {
+            rejected("同步二维码方向不匹配，请扫描 Mac 端「从 Android 接收」二维码", onDone)
+            return
+        }
+        executor.execute {
+            val exported = runCatching { repository.exportAssetOnlyJson() }
+            exported.onFailure { error ->
+                post {
+                    reportError("导出资产失败：${error.userFacingMessage()}")
+                    onDone?.invoke(Result.failure(error))
+                }
+            }
+            exported.onSuccess { json ->
+                if (closed) return@onSuccess
+                networkExecutor.execute {
+                    val outcome = runCatching { LanSyncClient.pushAssetsToMac(payload, json) }
+                    post {
+                        outcome.onSuccess {
+                            if (!closed) {
+                                _state.value = _state.value.copy(
+                                    errorMessage = null,
+                                    snackbarMessage = "已推送资产到「${payload.device.ifBlank { "Mac" }}」，请在 Mac 端确认覆盖",
+                                )
+                            }
+                        }
+                        outcome.onFailure { error ->
+                            reportError("推送失败：${error.userFacingMessage()}")
+                        }
+                        onDone?.invoke(outcome)
+                    }
+                }
+            }
+        }
+    }
+
+    fun pushLanSyncToMac(
+        payload: LanSyncQrPayload,
+        jsonBytes: ByteArray,
+        onDone: ((Result<Unit>) -> Unit)? = null,
+    ) {
+        if (closed) {
+            onDone?.invoke(Result.failure(IllegalStateException("应用已关闭")))
+            return
+        }
+        networkExecutor.execute {
+            val outcome = runCatching { LanSyncClient.pushAssetsToMac(payload, jsonBytes) }
+            post {
+                outcome.onSuccess {
+                    if (!closed) {
+                        _state.value = _state.value.copy(
+                            errorMessage = null,
+                            snackbarMessage = "已推送资产到「${payload.device.ifBlank { "Mac" }}」，请在 Mac 端确认覆盖",
+                        )
+                    }
+                }
+                outcome.onFailure { error -> reportError("推送失败：${error.userFacingMessage()}") }
+                onDone?.invoke(outcome)
+            }
         }
     }
 

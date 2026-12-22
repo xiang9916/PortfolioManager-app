@@ -154,6 +154,8 @@ fun resolveAccountGlyph(accountName: String?, type: AccountType): CategoryGlyph 
             AccountType.CREDIT -> CategoryGlyph.CREDIT_CARD
             AccountType.EWALLET -> CategoryGlyph.MONEY_BAG
             AccountType.BROKERAGE -> CategoryGlyph.TREND_UP
+            AccountType.RECEIVABLE -> CategoryGlyph.MONEY_BAG
+            AccountType.PAYABLE -> CategoryGlyph.CREDIT_CARD
         }
     }
 }

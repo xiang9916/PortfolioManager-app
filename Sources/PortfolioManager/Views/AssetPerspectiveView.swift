@@ -1,21 +1,72 @@
 import SwiftUI
 import PortfolioCore
 
-/// 模块2：资产明细 — 单个资产状态 + 数据更新 + 标的增删。
+/// 模块2：资产明细 — 单个资产状态 + 数据更新 + 标的增删 + 策略分组。
 public struct AssetPerspectiveView: View {
+    private enum ViewMode: String, CaseIterable, Identifiable {
+        case byStrategy = "按策略分组"
+        case byMarket = "按地区市场"
+        case flat = "平铺展示"
+        var id: String { rawValue }
+    }
+
     @Bindable var store: AppStore
     @State private var selectedKey: String?
     @State private var showAddAsset = false
     @State private var showFxRates = false
+    @State private var showGroupManager = false
+    @State private var showStrategyAssign = false
+    @State private var collapsedGroups: Set<String> = []
+    @AppStorage("perspective.viewMode") private var viewMode: ViewMode = .byStrategy
 
     public var body: some View {
         NavigationSplitView {
-            List(selection: $selectedKey) {
-                ForEach(store.perspectives) { row in
-                    rowCell(row).tag(row.assetKey)
+            VStack(spacing: 0) {
+                Picker("", selection: $viewMode) {
+                    ForEach(ViewMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
                 }
-                .onMove { source, destination in
-                    store.moveAsset(from: source, to: destination)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
+                if viewMode == .byStrategy {
+                    HStack {
+                        Button { showGroupManager = true } label: {
+                            Label("分组管理", systemImage: "slider.horizontal.3")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                        Spacer()
+                        Button { showStrategyAssign = true } label: {
+                            Label("策略配置", systemImage: "gearshape")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+                    Divider()
+                }
+
+                List(selection: $selectedKey) {
+                    switch viewMode {
+                    case .byStrategy:
+                        strategyGroupedList
+                    case .byMarket:
+                        marketGroupedList
+                    case .flat:
+                        ForEach(store.perspectives) { row in
+                            rowCell(row).tag(row.assetKey)
+                                .contextMenu { moveGroupMenu(for: row) }
+                        }
+                        .onMove { source, destination in
+                            store.moveAsset(from: source, to: destination)
+                        }
+                    }
                 }
             }
             .navigationTitle("资产明细")
@@ -43,9 +94,116 @@ public struct AssetPerspectiveView: View {
         }
         .sheet(isPresented: $showAddAsset) { AddAssetSheet(store: store) }
         .sheet(isPresented: $showFxRates) { FxRatesSheet(store: store) }
+        .sheet(isPresented: $showGroupManager) { StrategyGroupManagementSheet(store: store) }
+        .sheet(isPresented: $showStrategyAssign) { StrategyAssignSheet(store: store) }
         // 「特别关注」的小图点击 → 选中对应标的（一次性意图，消费后清空）。
         .onAppear { consumePendingSelection() }
         .onChange(of: store.pendingAssetSelection) { _, _ in consumePendingSelection() }
+    }
+
+    @ViewBuilder
+    private var strategyGroupedList: some View {
+        let visibleSummaries = store.strategyGroupSummaries.filter { !($0.isDefault && $0.assetCount == 0) }
+        ForEach(visibleSummaries) { summary in
+            let isExpanded = Binding<Bool>(
+                get: { !collapsedGroups.contains(summary.id) },
+                set: { expanded in
+                    if expanded { collapsedGroups.remove(summary.id) }
+                    else { collapsedGroups.insert(summary.id) }
+                }
+            )
+            Section {
+                if isExpanded.wrappedValue {
+                    if summary.assets.isEmpty {
+                        Text("暂无标的，可在「策略配置」或右键标的移入")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        ForEach(summary.assets) { row in
+                            rowCell(row).tag(row.assetKey)
+                                .contextMenu { moveGroupMenu(for: row) }
+                        }
+                        .onMove { source, destination in
+                            store.moveAssetsInGroup(groupId: summary.id, from: source, to: destination)
+                        }
+                    }
+                }
+            } header: {
+                Button {
+                    isExpanded.wrappedValue.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: StrategyGroupStyle.symbol(for: summary.icon))
+                            .foregroundStyle(StrategyGroupStyle.color(for: summary.icon))
+                            .font(.caption)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("【\(summary.name)】（\(summary.assetCount)个资产）")
+                                .font(.caption).fontWeight(.semibold)
+                                .foregroundStyle(.primary)
+                            Text(store.hideNumbers
+                                 ? "市值 \(PrivacyStyle.masked) · 占比 \(PrivacyStyle.masked)"
+                                 : "市值 ¥\(money(summary.marketValue)) · 占比 \(pct(summary.weight))")
+                                .font(.caption2).monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var marketGroupedList: some View {
+        let grouped = Dictionary(grouping: store.perspectives) { $0.market?.rawValue ?? "UNSET" }
+        let orderedMarkets: [(key: String, label: String)] = [
+            ("US", "美国 (US)"), ("HK", "香港 (HK)"), ("CN", "中国内地 (CN)"),
+            ("JP", "日本 (JP)"), ("SG", "新加坡 (SG)"), ("UNSET", "未设置市场"),
+        ]
+        let totalVal = store.perspectives.reduce(0.0) { $0 + $1.valueCny }
+        ForEach(orderedMarkets, id: \.key) { item in
+            if let rows = grouped[item.key], !rows.isEmpty {
+                let sumVal = rows.reduce(0.0) { $0 + $1.valueCny }
+                let share = totalVal > 0 ? sumVal / totalVal : 0
+                Section {
+                    ForEach(rows) { row in
+                        rowCell(row).tag(row.assetKey)
+                            .contextMenu { moveGroupMenu(for: row) }
+                    }
+                } header: {
+                    HStack {
+                        Text("\(item.label)（\(rows.count)）")
+                            .font(.caption).fontWeight(.semibold)
+                        Spacer()
+                        Text(store.hideNumbers ? PrivacyStyle.masked : "¥\(money(sumVal)) · \(pct(share))")
+                            .font(.caption2).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func moveGroupMenu(for row: AssetPerspectiveRow) -> some View {
+        Menu("移动到策略分组") {
+            ForEach(store.strategyGroups) { grp in
+                Button {
+                    store.assignAssetsToStrategyGroup(assetKeys: [row.assetKey], groupId: grp.id)
+                } label: {
+                    if grp.id == row.strategyGroupId {
+                        Label(grp.name, systemImage: "checkmark")
+                    } else {
+                        Text(grp.name)
+                    }
+                }
+            }
+        }
     }
 
     private func consumePendingSelection() {
@@ -101,6 +259,20 @@ public struct AssetDetailView: View {
                 }
                 detailRow("标的代码", row.assetKey)
                 detailRow("资产类别", AssetClassStyle.displayName(row.assetClass))
+                HStack {
+                    Text("策略分组").foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { row.strategyGroupId },
+                        set: { store.assignAssetsToStrategyGroup(assetKeys: [row.assetKey], groupId: $0) }
+                    )) {
+                        ForEach(store.strategyGroups) { grp in
+                            Text(grp.name).tag(grp.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 180)
+                }
                 detailRow("市场", marketText(row.market))
                     .help(Text("市场是闭集（US/HK/CN/JP/SG），从标的代码推断或由你指定；「池」由它派生：中国内地 → 境内，其余 → 境外。"))
                 detailRow("池", AssetClassStyle.poolName(row.pool))

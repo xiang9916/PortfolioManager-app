@@ -66,6 +66,7 @@ fun SettingsScreen(
     onSaveFxRate: (String, Double, String) -> Unit,
     onRefreshFx: () -> Unit = {},
     onSelectTheme: (String) -> Unit,
+    onOpenLanSync: () -> Unit = {},
 ) {
     val theme = LocalLedgerTheme.current
     val accounts = state.allActiveAccounts
@@ -227,10 +228,24 @@ fun SettingsScreen(
             }
         }
 
+        item(key = "settings-lan-sync") {
+            SectionCard(
+                title = "局域网扫码同步（Mac ↔ Android）",
+                subtitle = "同一 Wi-Fi 下扫描 Mac 端二维码，支持双向全量覆盖投资资产数据",
+            ) {
+                ActionRow(
+                    title = "扫码同步投资资产",
+                    description = "仅覆盖标的、持仓、策略分组、行情、汇率与股息；覆盖前先摘要确认并自动备份，保留本机资金/信用/应收/应付账户与记账流水",
+                    buttonLabel = "扫码同步",
+                    onClick = onOpenLanSync,
+                )
+            }
+        }
+
         item(key = "settings-json") {
             SectionCard(
-                title = "PortfolioManager Schema v10 互通",
-                subtitle = "9 张资产表 + ledger_extension 账本扩展（账户、分类、流水）",
+                title = "PortfolioManager Schema v11 互通",
+                subtitle = "10 张资产与策略分组表 + ledger_extension 账本扩展（账户、分类、流水）",
             ) {
                 ActionRow(
                     title = "导出 PortfolioManager 兼容 JSON",
