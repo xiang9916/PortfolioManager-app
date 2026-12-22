@@ -20,12 +20,25 @@ class ManifestSecurityTest {
     }
 
     @Test
-    fun manifestDeclaresOnlyExpectedStoragePermissions() {
+    fun manifestDeclaresOnlyExpectedPermissions() {
         val tags = Regex("""<uses-permission\b[^>]*>""", RegexOption.DOT_MATCHES_ALL)
             .findAll(manifest())
             .map { it.value.replace(Regex("""\s+"""), " ") }
             .toList()
-        assertEquals("expected exactly two storage permissions", 2, tags.size)
+        assertEquals("expected exactly three permissions", 3, tags.size)
+        val names = tags.map {
+            Regex("""android:name="([^"]+)"""").find(it)?.groupValues?.get(1)
+                ?: error("uses-permission missing android:name: $it")
+        }
+        assertEquals(
+            "expected INTERNET plus exactly two storage permissions",
+            setOf(
+                "android.permission.INTERNET",
+                "android.permission.READ_EXTERNAL_STORAGE",
+                "android.permission.MANAGE_EXTERNAL_STORAGE",
+            ),
+            names.toSet(),
+        )
         val read = tags.single { it.contains("android.permission.READ_EXTERNAL_STORAGE") }
         assertTrue("READ_EXTERNAL_STORAGE must be capped at API 32", read.contains("android:maxSdkVersion=\"32\""))
         assertTrue(
@@ -35,10 +48,9 @@ class ManifestSecurityTest {
     }
 
     @Test
-    fun manifestNeverRequestsNetworkOrSensitivePermissions() {
+    fun manifestNeverRequestsAdditionalSensitivePermissions() {
         val text = manifest()
         val forbidden = listOf(
-            "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE",
             "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
             "android.permission.BIND_ACCESSIBILITY_SERVICE",

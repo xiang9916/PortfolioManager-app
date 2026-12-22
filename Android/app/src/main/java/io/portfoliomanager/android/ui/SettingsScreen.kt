@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -51,6 +52,7 @@ import io.portfoliomanager.android.data.CsvImportReport
 import io.portfoliomanager.android.data.XlsxImportReport
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.DefaultCatalog
+import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LedgerThemePreset
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import io.portfoliomanager.android.ui.theme.ledgerThemeTokens
@@ -62,6 +64,7 @@ fun SettingsScreen(
     safActions: SafActions,
     onSetDisplayCurrency: (String) -> Unit,
     onSaveFxRate: (String, Double, String) -> Unit,
+    onRefreshFx: () -> Unit = {},
     onSelectTheme: (String) -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
@@ -74,14 +77,14 @@ fun SettingsScreen(
     var xlsxReport by remember { mutableStateOf<XlsxImportReport?>(null) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(theme.pageBg),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
+        modifier = Modifier.fillMaxSize().background(theme.pageBg).navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = LedgerDimens.ScrollBottomClearance),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "settings-title") {
             Column(modifier = Modifier.statusBarsPadding().padding(top = 10.dp, bottom = 2.dp)) {
                 Text("设置", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = theme.inkPrimary)
-                Text("本地安全 · 零网络权限 · 数据完全由你掌控", style = MaterialTheme.typography.bodySmall, color = theme.textMuted)
+                Text("本地账本存储 · 按需拉取公开行情与汇率", style = MaterialTheme.typography.bodySmall, color = theme.textMuted)
             }
         }
 
@@ -96,8 +99,8 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("零网络权限 · 100% 本地离线", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = theme.securityCardAccent)
-                        Text("数据只保存在本机 SQLite，不上传任何数据；支持系统分享直导，国产机可选授权本机文件读取。", style = MaterialTheme.typography.bodySmall, color = theme.textSecondary)
+                        Text("本机 SQLite 存储 · 持仓绝不上传", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = theme.securityCardAccent)
+                        Text("账本与持仓 100% 存于本机；联网仅用于按需从 Yahoo Finance / 天天基金拉取公开行情与汇率（与 Mac 端同源）。", style = MaterialTheme.typography.bodySmall, color = theme.textSecondary)
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -105,7 +108,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("设备 ID", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary, modifier = Modifier.weight(1f))
-                            Pill(text = "本地生成 · 不联网", color = theme.primary, background = theme.barBg)
+                            Pill(text = "仅存本机", color = theme.primary, background = theme.barBg)
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -297,12 +300,16 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("汇率管理", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = theme.inkPrimary)
-                        Text("1 单位外币 = ? CNY；已保存 ${state.snapshot.fxRates.size} 条自定义汇率", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
+                        Text("1 单位外币 = ? CNY；已保存 ${state.snapshot.fxRates.size} 条汇率", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
                     }
-                    SecondaryActionButton(text = "打开汇率管理", onClick = { showFxDialog = true })
+                    SecondaryActionButton(
+                        text = if (state.syncingMarket) "更新中" else "联网更新",
+                        onClick = { if (!state.syncingMarket) onRefreshFx() },
+                    )
+                    SecondaryActionButton(text = "管理", onClick = { showFxDialog = true })
                 }
                 if (state.missingFxCurrencies.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
@@ -313,7 +320,7 @@ fun SettingsScreen(
 
         item(key = "settings-footnote") {
             Text(
-                text = "所有文件只在本机处理，不申请网络权限；仅按需使用本机文件读取权限。导入前建议保留一份完整备份。",
+                text = "账本与持仓文件仅在本机处理；联网权限仅用于按需从公开数据源获取证券最新价与汇率。导入前建议保留一份完整备份。",
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.textMuted,
             )
@@ -357,8 +364,10 @@ fun SettingsScreen(
     if (showFxDialog) {
         FxRatesDialog(
             state = state,
+            syncingMarket = state.syncingMarket,
             onDismiss = { showFxDialog = false },
             onSaveFxRate = onSaveFxRate,
+            onRefreshFx = onRefreshFx,
         )
     }
 }

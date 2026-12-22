@@ -56,7 +56,7 @@ import java.util.concurrent.Executors
 /**
  * 应用入口：只持有 MainViewModel；文件读取与写入全部在后台单线程 IO 执行器完成。
  * 系统选择器（ACTION_GET_CONTENT / ACTION_OPEN_DOCUMENT）与外部 ACTION_VIEW / ACTION_SEND 都经
- * readUriBytesRobust 多级回退读取；不声明任何网络权限。
+ * readUriBytesRobust 多级回退读取；仅声明最小 INTERNET 权限用于按需拉取公开行情与汇率。
  */
 class MainActivity : ComponentActivity() {
     private lateinit var viewModel: MainViewModel

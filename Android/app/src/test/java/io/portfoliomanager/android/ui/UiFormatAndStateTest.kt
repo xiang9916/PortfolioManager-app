@@ -15,6 +15,7 @@ import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LedgerThemePreset
 import io.portfoliomanager.android.ui.theme.categoryCardBg
 import io.portfoliomanager.android.ui.theme.ledgerThemeTokens
@@ -66,6 +67,48 @@ class UiFormatAndStateTest {
         assertEquals(Color(0xFFEAF4FF), categoryCardBg("#EAF4FF", "#5AA6FE", false))
         assertEquals(Color(0xFFF3F4F6), categoryCardBg("not-a-color", "#5AA6FE", false))
         assertNotEquals(Color.White, categoryCardBg("#EAF4FF", "#5AA6FE", true))
+
+        for (preset in LedgerThemePreset.entries) {
+            for (dark in listOf(false, true)) {
+                val tokens = ledgerThemeTokens(preset, dark)
+                val label = "${preset.id}/dark=$dark"
+                assertEquals(preset, tokens.preset)
+                assertEquals(dark, tokens.isDark)
+                assertEquals("$label netWorthHeroStops 应为 3 色渐变", 3, tokens.netWorthHeroStops.size)
+                assertEquals("$label netWorthHeroStops 三色应互不相同", 3, tokens.netWorthHeroStops.toSet().size)
+                assertTrue("$label netWorthHeroStops 应为不透明渐变色", tokens.netWorthHeroStops.all { it.alpha == 1f })
+                assertTrue("$label glassBarBg 应半透明", tokens.glassBarBg.alpha < 1f)
+                assertTrue("$label glassBarBg 不应完全透明", tokens.glassBarBg.alpha > 0f)
+                assertTrue(
+                    "$label glassActivePillBg 应有可见底色",
+                    tokens.glassActivePillBg.alpha > 0f && tokens.glassActivePillBg.alpha <= 1f,
+                )
+                assertTrue(
+                    "$label insetDivider 应有可见颜色",
+                    tokens.insetDivider.alpha > 0f && tokens.insetDivider.alpha <= 1f,
+                )
+            }
+        }
+        val positiveDimens = listOf(
+            "ScreenHorizontalPadding" to LedgerDimens.ScreenHorizontalPadding,
+            "CardRadius" to LedgerDimens.CardRadius,
+            "HeroCardRadius" to LedgerDimens.HeroCardRadius,
+            "DialogRadius" to LedgerDimens.DialogRadius,
+            "FloatingBarRadius" to LedgerDimens.FloatingBarRadius,
+            "FloatingBarHeight" to LedgerDimens.FloatingBarHeight,
+            "FloatingBarHorizontalMargin" to LedgerDimens.FloatingBarHorizontalMargin,
+            "FloatingBarBottomMargin" to LedgerDimens.FloatingBarBottomMargin,
+            "DividerThickness" to LedgerDimens.DividerThickness,
+            "RowIconSize" to LedgerDimens.RowIconSize,
+            "RowDividerInset" to LedgerDimens.RowDividerInset,
+            "TransferFabSize" to LedgerDimens.TransferFabSize,
+            "TransferFabBottomOffset" to LedgerDimens.TransferFabBottomOffset,
+            "ScrollBottomClearance" to LedgerDimens.ScrollBottomClearance,
+            "AccountsScrollBottomClearance" to LedgerDimens.AccountsScrollBottomClearance,
+        )
+        for ((name, value) in positiveDimens) {
+            assertTrue("LedgerDimens.$name 应为合理正值，实际 ${value.value}", value.value > 0f && value.value < 1_000f)
+        }
     }
 
     @Test

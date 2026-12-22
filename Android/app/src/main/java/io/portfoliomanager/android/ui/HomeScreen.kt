@@ -2,6 +2,8 @@
 
 package io.portfoliomanager.android.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -51,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.portfoliomanager.android.domain.CategoryPeriodTotal
 import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import io.portfoliomanager.android.ui.theme.categoryCardBg
 import io.portfoliomanager.android.ui.theme.parseHexColor
@@ -78,8 +82,8 @@ fun HomeScreen(
     val incomeRows = remember(incomeTotals) { incomeTotals.chunked(3) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(theme.pageBg),
-        contentPadding = PaddingValues(bottom = 28.dp),
+        modifier = Modifier.fillMaxSize().background(theme.pageBg).navigationBarsPadding(),
+        contentPadding = PaddingValues(bottom = LedgerDimens.ScrollBottomClearance),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item(key = "home-top") {
@@ -312,6 +316,11 @@ private fun CategorySectionHeader(
     onToggle: () -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "home_section_arrow",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -322,7 +331,7 @@ private fun CategorySectionHeader(
     ) {
         Text(
             text = "$title $amountText",
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.Bold,
             color = theme.inkPrimary,
             modifier = Modifier.weight(1f),
@@ -340,7 +349,7 @@ private fun CategorySectionHeader(
             imageVector = Icons.Filled.KeyboardArrowDown,
             contentDescription = if (expanded) "折叠" else "展开",
             tint = theme.textMuted,
-            modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f),
+            modifier = Modifier.size(22.dp).rotate(arrowRotation),
         )
     }
 }

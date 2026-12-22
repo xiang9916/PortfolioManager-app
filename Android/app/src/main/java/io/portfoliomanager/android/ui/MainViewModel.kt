@@ -8,6 +8,9 @@ import io.portfoliomanager.android.data.CsvImportReport
 import io.portfoliomanager.android.data.JsonImportReport
 import io.portfoliomanager.android.data.LedgerStore
 import io.portfoliomanager.android.data.XlsxImportReport
+import io.portfoliomanager.android.data.market.AssetLookupResult
+import io.portfoliomanager.android.data.market.MarketDataClient
+import io.portfoliomanager.android.data.market.MarketDataSyncService
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.AccountBalances
 import io.portfoliomanager.android.domain.AccountType
@@ -267,6 +270,7 @@ data class MainUiState(
     val detailsSubTab: DetailsSubTab = DetailsSubTab.RECORDS,
     val todayDate: String = LocalDate.now().toString(),
     val loading: Boolean = false,
+    val syncingMarket: Boolean = false,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null,
     /** 预先在后台（或构造时）算好的派生索引；UI-only copy 直接继承同一引用。 */
@@ -361,9 +365,13 @@ class MainViewModel(
     private val repository: LedgerStore,
     private val now: () -> Long = System::currentTimeMillis,
     private val today: () -> String = { LocalDate.now().toString() },
+    private val marketClient: MarketDataClient = MarketDataSyncService(),
 ) {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "portfolio-ledger-db").apply { isDaemon = true }
+    }
+    private val networkExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "portfolio-market-sync").apply { isDaemon = true }
     }
     private val mainHandler: Handler? = runCatching { Handler(Looper.getMainLooper()) }.getOrNull()
     private val _state = MutableStateFlow(initialState())
@@ -392,6 +400,7 @@ class MainViewModel(
         if (closed) return
         closed = true
         runCatching { mainHandler?.removeCallbacksAndMessages(null) }
+        runCatching { networkExecutor.shutdownNow() }
         val closeTask = Runnable { runCatching { repository.close() } }
         val queued = runCatching { executor.execute(closeTask) }.isSuccess
         runCatching { executor.shutdown() }
@@ -815,6 +824,7 @@ class MainViewModel(
         asset: Asset,
         holding: Holding,
         quote: Quote? = null,
+        autoFetchQuote: Boolean = false,
         onDone: ((Result<Long>) -> Unit)? = null,
     ) {
         val rawTicker = (asset.ticker ?: "").trim().ifEmpty { asset.key.trim() }
@@ -865,8 +875,260 @@ class MainViewModel(
             currency = currency,
             asOfDate = asOfDate,
         )
-        submit(successMessage = { "已保存持仓 $key" }, onDone = onDone) { repo ->
+        val shouldAutoFetch = autoFetchQuote && preparedQuote == null
+        submit(
+            successMessage = {
+                if (shouldAutoFetch) "已保存持仓 $key，正在联网更新最新价…" else "已保存持仓 $key"
+            },
+            onDone = { result ->
+                onDone?.invoke(result)
+                if (result.isSuccess && shouldAutoFetch) {
+                    refreshSingleAssetOnline(normalizedAsset)
+                }
+            },
+        ) { repo ->
             repo.upsertSecurityHolding(normalizedAsset, normalizedHolding, preparedQuote)
+        }
+    }
+
+    /** 联网查询单个证券代码（复用 Mac 端 Yahoo / 天天基金数据源），供新增/编辑持仓弹窗回填名称与现价。 */
+    fun lookupAssetOnline(rawCode: String, onResult: (Result<AssetLookupResult>) -> Unit) {
+        val code = rawCode.trim()
+        if (code.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("请先填写证券代码")))
+            return
+        }
+        if (closed) {
+            onResult(Result.failure(IllegalStateException("应用已关闭")))
+            return
+        }
+        networkExecutor.execute {
+            val outcome = runCatching { marketClient.lookupAsset(code) }
+            post { onResult(outcome) }
+        }
+    }
+
+    /** 保存新持仓后自动补拉该标的最新价（以及对应外币汇率），并写回本地 SQLite。 */
+    fun refreshSingleAssetOnline(asset: Asset) {
+        if (closed) return
+        val current = _state.value
+        val prefs = DerivedPreferences.from(current)
+        val previous = current.derivedIndex
+        _state.value = current.copy(syncingMarket = true)
+        networkExecutor.execute {
+            val outcome = runCatching {
+                val (quote, resolvedName) = marketClient.fetchQuote(
+                    assetKey = asset.key,
+                    ticker = asset.ticker,
+                    fallbackCurrency = asset.currency,
+                )
+                val fxList = buildList {
+                    val code = (quote.currency ?: asset.currency).trim().uppercase(Locale.ROOT)
+                    if (code.isNotEmpty() && code != "CNY") {
+                        runCatching { marketClient.fetchFxRate(code) }.getOrNull()?.let { add(it) }
+                    }
+                }
+                val names = resolvedName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.let { mapOf(asset.key to it) }
+                    ?: emptyMap()
+                Triple(quote, fxList, names)
+            }
+            outcome.onSuccess { (quote, fxRates, names) ->
+                executor.execute {
+                    val persisted = runCatching {
+                        repository.applyMarketSync(listOf(quote), fxRates, names)
+                        val snapshot = repository.loadSnapshot()
+                        val derived = SnapshotDerivedIndex.derive(
+                            snapshot = snapshot,
+                            displayCurrency = prefs.displayCurrency,
+                            selectedYearMonth = prefs.selectedYearMonth,
+                            homePeriod = prefs.homePeriod,
+                            homeAnchorDate = prefs.homeAnchorDate,
+                            previous = previous,
+                        )
+                        snapshot to derived
+                    }
+                    post {
+                        persisted.onSuccess { (snapshot, derived) ->
+                            val latest = _state.value
+                            _state.value = latest.copy(
+                                snapshot = snapshot,
+                                syncingMarket = false,
+                                snackbarMessage = "已更新 ${asset.key} 最新价 ${formatTrimMoney(quote.price, quote.currency ?: asset.currency)}",
+                                derivedIndex = alignedDerived(snapshot, derived, latest),
+                            )
+                        }.onFailure { err ->
+                            _state.value = _state.value.copy(
+                                syncingMarket = false,
+                                errorMessage = "保存行情失败：${err.userFacingMessage()}",
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                post {
+                    _state.value = _state.value.copy(
+                        syncingMarket = false,
+                        errorMessage = "联网获取 ${asset.key} 行情失败：${err.userFacingMessage()}",
+                    )
+                }
+            }
+        }
+    }
+
+    /** 一键刷新全部持仓最新价与所需外币汇率（复用 Mac 端 Yahoo Finance / 天天基金数据源）。 */
+    fun refreshAllMarketData() {
+        if (closed || _state.value.syncingMarket) return
+        val current = _state.value
+        val prefs = DerivedPreferences.from(current)
+        val previous = current.derivedIndex
+        val assetsMap = current.assetsByKey
+        val holdings = current.snapshot.holdings
+        val currencies = LinkedHashSet<String>().apply {
+            current.activeAccounts.forEach { add(it.currency) }
+            holdings.forEach { add(it.currency) }
+            current.snapshot.assets.forEach { add(it.currency) }
+            add(current.displayCurrency)
+        }
+        _state.value = current.copy(syncingMarket = true, errorMessage = null)
+        networkExecutor.execute {
+            val syncOutcome = runCatching { marketClient.syncAll(assetsMap, holdings, currencies) }
+            syncOutcome.onSuccess { result ->
+                if (result.quotes.isEmpty() && result.fxRates.isEmpty()) {
+                    post {
+                        val failedCount = result.failedSymbols.size + result.failedCurrencies.size
+                        val msg = if (failedCount > 0) {
+                            "行情刷新失败（共 $failedCount 项未能获取），请检查网络连接或证券代码"
+                        } else {
+                            "当前暂无需要刷新的持仓或外币汇率"
+                        }
+                        _state.value = _state.value.copy(
+                            syncingMarket = false,
+                            errorMessage = if (failedCount > 0) msg else null,
+                            snackbarMessage = if (failedCount == 0) msg else null,
+                        )
+                    }
+                    return@onSuccess
+                }
+                executor.execute {
+                    val persisted = runCatching {
+                        repository.applyMarketSync(result.quotes, result.fxRates, result.assetNames)
+                        val snapshot = repository.loadSnapshot()
+                        val derived = SnapshotDerivedIndex.derive(
+                            snapshot = snapshot,
+                            displayCurrency = prefs.displayCurrency,
+                            selectedYearMonth = prefs.selectedYearMonth,
+                            homePeriod = prefs.homePeriod,
+                            homeAnchorDate = prefs.homeAnchorDate,
+                            previous = previous,
+                        )
+                        snapshot to derived
+                    }
+                    post {
+                        persisted.onSuccess { (snapshot, derived) ->
+                            val latest = _state.value
+                            val failedTotal = result.failedSymbols.size + result.failedCurrencies.size
+                            val summary = buildString {
+                                append("已更新行情 ${result.quotes.size} 只、汇率 ${result.fxRates.size} 项")
+                                if (failedTotal > 0) append("（$failedTotal 项失败）")
+                            }
+                            _state.value = latest.copy(
+                                snapshot = snapshot,
+                                syncingMarket = false,
+                                errorMessage = null,
+                                snackbarMessage = summary,
+                                derivedIndex = alignedDerived(snapshot, derived, latest),
+                            )
+                        }.onFailure { err ->
+                            _state.value = _state.value.copy(
+                                syncingMarket = false,
+                                errorMessage = "写入行情数据失败：${err.userFacingMessage()}",
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                post {
+                    _state.value = _state.value.copy(
+                        syncingMarket = false,
+                        errorMessage = "刷新行情失败：${err.userFacingMessage()}",
+                    )
+                }
+            }
+        }
+    }
+
+    /** 联网刷新全部常用及使用中的外币汇率（Yahoo <CCY>CNY=X）。 */
+    fun refreshFxRatesOnline() {
+        if (closed || _state.value.syncingMarket) return
+        val current = _state.value
+        val prefs = DerivedPreferences.from(current)
+        val previous = current.derivedIndex
+        val currencies = LinkedHashSet<String>().apply {
+            DefaultCatalog.currencies.forEach { add(it.code) }
+            current.activeAccounts.forEach { add(it.currency) }
+            current.snapshot.holdings.forEach { add(it.currency) }
+            current.snapshot.assets.forEach { add(it.currency) }
+            add(current.displayCurrency)
+        }
+        _state.value = current.copy(syncingMarket = true, errorMessage = null)
+        networkExecutor.execute {
+            val syncOutcome = runCatching { marketClient.syncAll(emptyMap(), emptyList(), currencies) }
+            syncOutcome.onSuccess { result ->
+                if (result.fxRates.isEmpty()) {
+                    post {
+                        _state.value = _state.value.copy(
+                            syncingMarket = false,
+                            errorMessage = "联网获取汇率失败，请检查网络连接",
+                        )
+                    }
+                    return@onSuccess
+                }
+                executor.execute {
+                    val persisted = runCatching {
+                        repository.applyMarketSync(emptyList(), result.fxRates, emptyMap())
+                        val snapshot = repository.loadSnapshot()
+                        val derived = SnapshotDerivedIndex.derive(
+                            snapshot = snapshot,
+                            displayCurrency = prefs.displayCurrency,
+                            selectedYearMonth = prefs.selectedYearMonth,
+                            homePeriod = prefs.homePeriod,
+                            homeAnchorDate = prefs.homeAnchorDate,
+                            previous = previous,
+                        )
+                        snapshot to derived
+                    }
+                    post {
+                        persisted.onSuccess { (snapshot, derived) ->
+                            val latest = _state.value
+                            val failed = result.failedCurrencies.size
+                            val summary = buildString {
+                                append("已联网更新 ${result.fxRates.size} 项汇率")
+                                if (failed > 0) append("（$failed 项失败）")
+                            }
+                            _state.value = latest.copy(
+                                snapshot = snapshot,
+                                syncingMarket = false,
+                                errorMessage = null,
+                                snackbarMessage = summary,
+                                derivedIndex = alignedDerived(snapshot, derived, latest),
+                            )
+                        }.onFailure { err ->
+                            _state.value = _state.value.copy(
+                                syncingMarket = false,
+                                errorMessage = "写入汇率失败：${err.userFacingMessage()}",
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                post {
+                    _state.value = _state.value.copy(
+                        syncingMarket = false,
+                        errorMessage = "联网更新汇率失败：${err.userFacingMessage()}",
+                    )
+                }
+            }
         }
     }
 

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -164,12 +165,16 @@ fun DetailsScreen(
             }
         }
 
-        // 底部悬浮分段胶囊 [ 记录 | 报表 ]
+        // 底部悬浮分段胶囊 [ 记录 | 报表 ]：定位于悬浮毛玻璃底栏正上方，避免重叠
         Surface(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 82.dp),
             shape = RoundedCornerShape(50),
-            color = theme.surfaceElevated,
-            shadowElevation = 5.dp,
+            color = theme.glassBarBg,
+            border = BorderStroke(1.dp, theme.glassBarBorder),
+            shadowElevation = 6.dp,
         ) {
             Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 FloatingSegment("记录", state.detailsSubTab == DetailsSubTab.RECORDS) { onSetSubTab(DetailsSubTab.RECORDS) }
@@ -238,8 +243,8 @@ private fun RecordsView(
     val grouped = remember(monthTransactions) { monthTransactions.groupBy { it.date }.toSortedMap(compareByDescending { it }) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 152.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.missingFxCurrencies.isNotEmpty()) {
@@ -638,8 +643,8 @@ private fun ChartsView(state: MainUiState) {
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 100.dp),
+        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 152.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "trend-card") {

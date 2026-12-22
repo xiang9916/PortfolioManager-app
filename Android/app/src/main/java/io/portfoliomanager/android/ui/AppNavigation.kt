@@ -10,6 +10,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -22,9 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -52,10 +51,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -72,7 +70,7 @@ import io.portfoliomanager.android.data.IncomingImportFile
 import io.portfoliomanager.android.data.XlsxImportReport
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.LedgerTransaction
-import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import java.util.Locale
 
@@ -98,7 +96,7 @@ private val NAV_TABS = listOf(
     NavTab("设置"),
 )
 
-/** 根导航：洁白底栏 + 顶部细分隔线，4 个 Tab（主页/账户/明细/设置）+ 全局全屏计算器记账页。 */
+/** 根导航：全屏穿透内容层 + 悬浮全圆角毛玻璃胶囊底栏（主页/账户/明细/设置）+ 全局计算器记账页。 */
 @Composable
 fun AppNavigation(
     viewModel: MainViewModel,
@@ -137,63 +135,79 @@ fun AppNavigation(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when (selectedTab) {
-                    0 -> HomeScreen(
-                        state = state,
-                        onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
-                        onCyclePeriod = { viewModel.cycleHomePeriod() },
-                        onShiftAnchor = { delta -> viewModel.shiftHomeAnchor(delta) },
-                        onOpenEntry = { request -> calculatorRequest = request },
-                    )
-                    1 -> AccountsScreen(
-                        state = state,
-                        onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
-                        onTogglePrivacy = { viewModel.togglePrivacyMasked() },
-                        onSaveAccount = { account -> viewModel.saveAccount(account) },
-                        onDeleteAccount = { accountId -> viewModel.deleteAccount(accountId) },
-                        onSaveHolding = { asset, holding, quote ->
-                            viewModel.saveSecurityHolding(asset, holding, quote)
-                        },
-                        onDeleteHolding = { assetKey -> viewModel.deleteSecurityHolding(assetKey) },
-                        onUpdateQuote = { assetKey, price, date ->
-                            viewModel.updateQuote(assetKey, price, date)
-                        },
-                        onSaveFxRate = { currency, rate, date ->
-                            viewModel.saveFxRate(currency, rate, date)
-                        },
-                        onTransfer = { transaction, onDone ->
-                            viewModel.saveTransaction(transaction) { result -> onDone(result.isSuccess) }
-                        },
-                    )
-                    2 -> DetailsScreen(
-                        state = state,
-                        onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
-                        onShiftMonth = { delta -> viewModel.shiftMonth(delta) },
-                        onSelectDate = { date -> viewModel.selectCalendarDate(date) },
-                        onSetSearchQuery = { query -> viewModel.setSearchQuery(query) },
-                        onSetSubTab = { tab -> viewModel.setDetailsSubTab(tab) },
-                        onEditTransaction = { transaction ->
-                            calculatorRequest = CalculatorEntryRequest(existing = transaction)
-                        },
-                    )
-                    else -> SettingsScreen(
-                        state = state,
-                        safActions = safActions,
-                        onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
-                        onSaveFxRate = { currency, rate, date ->
-                            viewModel.saveFxRate(currency, rate, date)
-                        },
-                        onSelectTheme = { themeId -> viewModel.setThemePreset(themeId) },
-                    )
-                }
+        // 内容层铺满全屏，滚动列表可穿透至悬浮毛玻璃底栏下方
+        Box(modifier = Modifier.fillMaxSize()) {
+            when (selectedTab) {
+                0 -> HomeScreen(
+                    state = state,
+                    onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
+                    onCyclePeriod = { viewModel.cycleHomePeriod() },
+                    onShiftAnchor = { delta -> viewModel.shiftHomeAnchor(delta) },
+                    onOpenEntry = { request -> calculatorRequest = request },
+                )
+                1 -> AccountsScreen(
+                    state = state,
+                    onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
+                    onTogglePrivacy = { viewModel.togglePrivacyMasked() },
+                    onSaveAccount = { account -> viewModel.saveAccount(account) },
+                    onDeleteAccount = { accountId -> viewModel.deleteAccount(accountId) },
+                    onSaveHolding = { asset, holding, quote ->
+                        viewModel.saveSecurityHolding(asset, holding, quote, autoFetchQuote = true)
+                    },
+                    onDeleteHolding = { assetKey -> viewModel.deleteSecurityHolding(assetKey) },
+                    onUpdateQuote = { assetKey, price, date ->
+                        viewModel.updateQuote(assetKey, price, date)
+                    },
+                    onLookupAsset = { rawCode, onResult ->
+                        viewModel.lookupAssetOnline(rawCode, onResult)
+                    },
+                    onRefreshMarket = { viewModel.refreshAllMarketData() },
+                    onSaveFxRate = { currency, rate, date ->
+                        viewModel.saveFxRate(currency, rate, date)
+                    },
+                    onRefreshFx = { viewModel.refreshFxRatesOnline() },
+                    onTransfer = { transaction, onDone ->
+                        viewModel.saveTransaction(transaction) { result -> onDone(result.isSuccess) }
+                    },
+                )
+                2 -> DetailsScreen(
+                    state = state,
+                    onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
+                    onShiftMonth = { delta -> viewModel.shiftMonth(delta) },
+                    onSelectDate = { date -> viewModel.selectCalendarDate(date) },
+                    onSetSearchQuery = { query -> viewModel.setSearchQuery(query) },
+                    onSetSubTab = { tab -> viewModel.setDetailsSubTab(tab) },
+                    onEditTransaction = { transaction ->
+                        calculatorRequest = CalculatorEntryRequest(existing = transaction)
+                    },
+                )
+                else -> SettingsScreen(
+                    state = state,
+                    safActions = safActions,
+                    onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
+                    onSaveFxRate = { currency, rate, date ->
+                        viewModel.saveFxRate(currency, rate, date)
+                    },
+                    onRefreshFx = { viewModel.refreshFxRatesOnline() },
+                    onSelectTheme = { themeId -> viewModel.setThemePreset(themeId) },
+                )
             }
-            LedgerBottomBar(
-                selectedIndex = selectedTab,
-                onSelect = { index -> selectedTab = index },
-            )
         }
+
+        // 悬浮全圆角毛玻璃胶囊底栏
+        LedgerBottomBar(
+            selectedIndex = selectedTab,
+            onSelect = { index -> selectedTab = index },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(
+                    start = LedgerDimens.FloatingBarHorizontalMargin,
+                    end = LedgerDimens.FloatingBarHorizontalMargin,
+                    bottom = LedgerDimens.FloatingBarBottomMargin,
+                ),
+        )
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -367,30 +381,69 @@ private fun formatIncomingFileSize(size: Int): String = when {
     else -> String.format(Locale.US, "%.1f MB", size / (1024.0 * 1024.0))
 }
 
-/** 现代底栏：52×30dp 药丸选中指示器 + 柔和颜色过渡 + 恢复水波纹与 Tab 无障碍语义。 */
+/**
+ * 现代 iOS 悬浮毛玻璃胶囊底栏：
+ * - 全圆角半透明毛玻璃胶囊 + 顶部高光渐变 + 柔和投影；
+ * - 未选中态：浅灰实心图标配深色字；
+ * - 选中态：浅灰椭圆胶囊同时包裹双色图标与靛紫文字。
+ */
 @Composable
-private fun LedgerBottomBar(selectedIndex: Int, onSelect: (Int) -> Unit) {
+private fun LedgerBottomBar(
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val theme = LocalLedgerTheme.current
-    Surface(color = theme.surface, shadowElevation = 0.dp) {
-        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
+    val pillShape = RoundedCornerShape(LedgerDimens.FloatingBarRadius)
+    val glassSheen = remember(theme.isDark) {
+        Brush.verticalGradient(
+            colors = if (theme.isDark) {
+                listOf(Color.White.copy(alpha = 0.08f), Color.Transparent)
+            } else {
+                listOf(Color.White.copy(alpha = 0.52f), Color.White.copy(alpha = 0.06f))
+            },
+        )
+    }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(LedgerDimens.FloatingBarHeight),
+        shape = pillShape,
+        color = theme.glassBarBg,
+        tonalElevation = 0.dp,
+        shadowElevation = if (theme.isDark) 8.dp else 10.dp,
+        border = BorderStroke(1.dp, theme.glassBarBorder),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(glassSheen),
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 6.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 5.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 NAV_TABS.forEachIndexed { index, tab ->
                     val isSelected = index == selectedIndex
-                    val tint = if (isSelected) theme.accentInk else theme.textMuted
-                    val indicatorColor by animateColorAsState(
-                        targetValue = if (isSelected) theme.accent else Color.Transparent,
+                    val pillColor by animateColorAsState(
+                        targetValue = if (isSelected) theme.glassActivePillBg else Color.Transparent,
                         animationSpec = tween(durationMillis = 180),
-                        label = "bottom_tab_indicator",
+                        label = "floating_tab_pill",
+                    )
+                    val labelColor by animateColorAsState(
+                        targetValue = if (isSelected) theme.primary else theme.inkPrimary.copy(alpha = 0.80f),
+                        animationSpec = tween(durationMillis = 180),
+                        label = "floating_tab_label",
                     )
                     val interaction = remember { MutableInteractionSource() }
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(pillColor)
                             .clickable(
                                 interactionSource = interaction,
                                 indication = LocalIndication.current,
@@ -401,29 +454,23 @@ private fun LedgerBottomBar(selectedIndex: Int, onSelect: (Int) -> Unit) {
                                 this.selected = isSelected
                             },
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 52.dp, height = 30.dp)
-                                .clip(CircleShape)
-                                .background(indicatorColor),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            when (index) {
-                                0 -> HomeTabGlyph(tint)
-                                1 -> WalletTabGlyph(tint)
-                                2 -> ListTabGlyph(tint)
-                                else -> GearTabGlyph(tint)
-                            }
+                        val primaryTone = if (isSelected) theme.accent else theme.glassTabIconInactive
+                        val secondaryTone = if (isSelected) theme.primary else if (theme.isDark) Color(0xFF2B2F47) else Color.White
+                        when (index) {
+                            0 -> HomeGlassGlyph(primaryTone, secondaryTone, isSelected)
+                            1 -> AccountGlassGlyph(primaryTone, secondaryTone, isSelected)
+                            2 -> DetailsGlassGlyph(primaryTone, secondaryTone, isSelected)
+                            else -> SettingsGlassGlyph(primaryTone, secondaryTone, isSelected)
                         }
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(3.dp))
                         Text(
                             text = tab.label,
                             fontSize = 11.sp,
                             lineHeight = 13.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) theme.inkPrimary else theme.textMuted,
+                            color = labelColor,
                             maxLines = 1,
                         )
                     }
@@ -506,62 +553,132 @@ private fun LedgerSnackbar(data: SnackbarData) {
     }
 }
 
+/** 主页图标：双色账本票据（选中：黄底 + 靛紫符号；未选：浅灰实心）。 */
 @Composable
-private fun HomeTabGlyph(tint: Color) {
-    Canvas(modifier = Modifier.size(18.dp)) {
+private fun HomeGlassGlyph(bodyColor: Color, detailColor: Color, selected: Boolean) {
+    Canvas(modifier = Modifier.size(22.dp)) {
         val s = size.minDimension
-        val sw = s * 0.10f
-        val path = Path().apply {
-            moveTo(s * 0.12f, s * 0.50f)
-            lineTo(s * 0.50f, s * 0.16f)
-            lineTo(s * 0.88f, s * 0.50f)
-            lineTo(s * 0.80f, s * 0.50f)
-            lineTo(s * 0.80f, s * 0.84f)
-            lineTo(s * 0.20f, s * 0.84f)
-            lineTo(s * 0.20f, s * 0.50f)
-        }
-        drawPath(path, tint, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawRoundRect(tint, topLeft = Offset(s * 0.42f, s * 0.58f), size = Size(s * 0.16f, s * 0.26f), cornerRadius = CornerRadius(sw * 0.5f, sw * 0.5f))
+        val r = CornerRadius(s * 0.20f, s * 0.20f)
+        drawRoundRect(
+            color = bodyColor,
+            topLeft = Offset(s * 0.16f, s * 0.10f),
+            size = Size(s * 0.68f, s * 0.80f),
+            cornerRadius = r,
+        )
+        // 顶部小装饰条或货币线条
+        val sw = s * 0.095f
+        val lineColor = if (selected) detailColor else detailColor
+        drawLine(lineColor, Offset(s * 0.50f, s * 0.28f), Offset(s * 0.50f, s * 0.72f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawArc(
+            color = lineColor,
+            startAngle = 140f,
+            sweepAngle = 210f,
+            useCenter = false,
+            topLeft = Offset(s * 0.35f, s * 0.33f),
+            size = Size(s * 0.30f, s * 0.18f),
+            style = Stroke(sw, cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = lineColor,
+            startAngle = -40f,
+            sweepAngle = 210f,
+            useCenter = false,
+            topLeft = Offset(s * 0.35f, s * 0.50f),
+            size = Size(s * 0.30f, s * 0.18f),
+            style = Stroke(sw, cap = StrokeCap.Round),
+        )
     }
 }
 
+/** 账户图标：双色金融卡片（选中：黄卡身 + 靛紫磁条；未选：浅灰卡身 + 柔白磁条）。 */
 @Composable
-private fun WalletTabGlyph(tint: Color) {
-    Canvas(modifier = Modifier.size(18.dp)) {
+private fun AccountGlassGlyph(bodyColor: Color, detailColor: Color, selected: Boolean) {
+    Canvas(modifier = Modifier.size(22.dp)) {
         val s = size.minDimension
-        val sw = s * 0.10f
-        drawRoundRect(tint, topLeft = Offset(s * 0.10f, s * 0.24f), size = Size(s * 0.80f, s * 0.58f), cornerRadius = CornerRadius(s * 0.12f, s * 0.12f), style = Stroke(sw))
-        drawLine(tint, Offset(s * 0.10f, s * 0.42f), Offset(s * 0.90f, s * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
-        drawCircle(tint, radius = s * 0.07f, center = Offset(s * 0.68f, s * 0.60f))
-    }
-}
-
-@Composable
-private fun ListTabGlyph(tint: Color) {
-    Canvas(modifier = Modifier.size(18.dp)) {
-        val s = size.minDimension
-        val sw = s * 0.10f
-        for (i in 0..2) {
-            val y = s * (0.26f + i * 0.24f)
-            drawCircle(tint, radius = s * 0.055f, center = Offset(s * 0.20f, y))
-            drawLine(tint, Offset(s * 0.38f, y), Offset(s * 0.86f, y), strokeWidth = sw, cap = StrokeCap.Round)
+        drawRoundRect(
+            color = bodyColor,
+            topLeft = Offset(s * 0.08f, s * 0.20f),
+            size = Size(s * 0.84f, s * 0.62f),
+            cornerRadius = CornerRadius(s * 0.18f, s * 0.18f),
+        )
+        drawRect(
+            color = detailColor,
+            topLeft = Offset(s * 0.08f, s * 0.34f),
+            size = Size(s * 0.84f, s * 0.13f),
+        )
+        if (selected) {
+            drawRoundRect(
+                color = detailColor.copy(alpha = 0.35f),
+                topLeft = Offset(s * 0.20f, s * 0.58f),
+                size = Size(s * 0.22f, s * 0.11f),
+                cornerRadius = CornerRadius(s * 0.04f, s * 0.04f),
+            )
         }
     }
 }
 
+/** 明细图标：双色日历账单（选中：黄页身 + 靛紫顶栏与日期点；未选：浅灰）。 */
 @Composable
-private fun GearTabGlyph(tint: Color) {
-    Canvas(modifier = Modifier.size(18.dp)) {
+private fun DetailsGlassGlyph(bodyColor: Color, detailColor: Color, selected: Boolean) {
+    Canvas(modifier = Modifier.size(22.dp)) {
         val s = size.minDimension
-        val sw = s * 0.10f
-        val c = Offset(s / 2f, s / 2f)
-        drawCircle(tint, radius = s * 0.22f, center = c, style = Stroke(sw))
-        drawCircle(tint, radius = s * 0.07f, center = c)
-        for (i in 0 until 8) {
-            val rad = Math.toRadians((i * 45).toDouble())
-            val dx = kotlin.math.cos(rad).toFloat()
-            val dy = kotlin.math.sin(rad).toFloat()
-            drawLine(tint, Offset(c.x + dx * s * 0.30f, c.y + dy * s * 0.30f), Offset(c.x + dx * s * 0.42f, c.y + dy * s * 0.42f), strokeWidth = sw * 1.15f, cap = StrokeCap.Round)
-        }
+        val sw = s * 0.095f
+        // 顶部日历环
+        drawLine(
+            color = if (selected) detailColor else bodyColor,
+            start = Offset(s * 0.33f, s * 0.12f),
+            end = Offset(s * 0.33f, s * 0.25f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = if (selected) detailColor else bodyColor,
+            start = Offset(s * 0.67f, s * 0.12f),
+            end = Offset(s * 0.67f, s * 0.25f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+        drawRoundRect(
+            color = bodyColor,
+            topLeft = Offset(s * 0.13f, s * 0.22f),
+            size = Size(s * 0.74f, s * 0.66f),
+            cornerRadius = CornerRadius(s * 0.18f, s * 0.18f),
+        )
+        drawRoundRect(
+            color = detailColor,
+            topLeft = Offset(s * 0.25f, s * 0.42f),
+            size = Size(s * 0.50f, s * 0.09f),
+            cornerRadius = CornerRadius(s * 0.04f, s * 0.04f),
+        )
+        drawCircle(color = detailColor, radius = s * 0.06f, center = Offset(s * 0.34f, s * 0.67f))
+        drawCircle(color = detailColor, radius = s * 0.06f, center = Offset(s * 0.55f, s * 0.67f))
+    }
+}
+
+/** 设置图标：双色圆角控制徽标（选中：黄底 + 靛紫控制点；未选：浅灰实心 + 柔白控制点）。 */
+@Composable
+private fun SettingsGlassGlyph(bodyColor: Color, detailColor: Color, selected: Boolean) {
+    Canvas(modifier = Modifier.size(22.dp)) {
+        val s = size.minDimension
+        drawRoundRect(
+            color = bodyColor,
+            topLeft = Offset(s * 0.14f, s * 0.16f),
+            size = Size(s * 0.72f, s * 0.68f),
+            cornerRadius = CornerRadius(s * 0.22f, s * 0.22f),
+        )
+        val pillWidth = s * 0.11f
+        val pillHeight = s * 0.24f
+        drawRoundRect(
+            color = detailColor,
+            topLeft = Offset(s * 0.35f, s * 0.38f),
+            size = Size(pillWidth, pillHeight),
+            cornerRadius = CornerRadius(pillWidth / 2f, pillWidth / 2f),
+        )
+        drawRoundRect(
+            color = detailColor,
+            topLeft = Offset(s * 0.54f, s * 0.38f),
+            size = Size(pillWidth, pillHeight),
+            cornerRadius = CornerRadius(pillWidth / 2f, pillWidth / 2f),
+        )
     }
 }

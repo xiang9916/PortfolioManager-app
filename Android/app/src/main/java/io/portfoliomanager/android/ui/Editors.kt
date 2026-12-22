@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.portfoliomanager.android.data.market.AssetLookupResult
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.AccountType
 import io.portfoliomanager.android.domain.Asset
@@ -316,6 +318,7 @@ fun HoldingEditorDialog(
     onDismiss: () -> Unit,
     onSave: (Asset, Holding, Quote?) -> Unit,
     onDelete: (String) -> Unit,
+    onLookupAsset: ((String, (Result<AssetLookupResult>) -> Unit) -> Unit)? = null,
     onQuickUpdateQuote: (() -> Unit)? = null,
 ) {
     val theme = LocalLedgerTheme.current
@@ -329,6 +332,9 @@ fun HoldingEditorDialog(
     var costText by remember(existing) { mutableStateOf(holding?.costBasis?.let(::plainNumber) ?: "") }
     var priceText by remember(existing) { mutableStateOf("") }
     var quoteDate by remember(existing) { mutableStateOf(LocalDate.now().toString()) }
+    var quoteSource by remember(existing) { mutableStateOf("manual") }
+    var lookingUp by remember(existing) { mutableStateOf(false) }
+    var lookupHint by remember(existing) { mutableStateOf<String?>(null) }
     var error by remember(existing) { mutableStateOf<String?>(null) }
     var confirmDelete by remember(existing) { mutableStateOf(false) }
 
@@ -387,7 +393,7 @@ fun HoldingEditorDialog(
             asOfDate = holding?.asOfDate ?: LocalDate.now().toString(),
         )
         var preparedQuote: Quote? = null
-        if (!editing && priceText.isNotBlank()) {
+        if (priceText.isNotBlank()) {
             val price = parseAmount(priceText)
             if (price == null || price <= 0.0) {
                 error = "最新价必须大于 0"
@@ -402,7 +408,7 @@ fun HoldingEditorDialog(
                 price = price,
                 currency = currency,
                 date = quoteDate.trim(),
-                source = "manual",
+                source = quoteSource.ifBlank { "manual" },
             )
         }
         error = null
@@ -436,6 +442,58 @@ fun HoldingEditorDialog(
                 text = "自动识别：代码 ${identity.canonicalTicker} · 市场 ${marketLabel(identity.market)} · 资金池 ${poolLabel(identity.pool)}",
                 color = theme.primary,
             )
+        }
+        if (onLookupAsset != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SecondaryActionButton(
+                    text = if (lookingUp) "正在联网拉取…" else "联网拉取名称与最新价",
+                    onClick = {
+                        val raw = code.trim()
+                        if (raw.isEmpty()) {
+                            error = "请先填写证券代码"
+                            return@SecondaryActionButton
+                        }
+                        if (lookingUp) return@SecondaryActionButton
+                        lookingUp = true
+                        error = null
+                        lookupHint = null
+                        onLookupAsset(raw) { result ->
+                            lookingUp = false
+                            result.onSuccess { info ->
+                                if (name.isBlank() || name.equals(code.trim(), ignoreCase = true)) {
+                                    info.name?.takeIf { it.isNotBlank() }?.let { name = it }
+                                }
+                                if (DefaultCatalog.currencies.any { it.code == info.currency }) {
+                                    currency = info.currency
+                                    currencyTouched = true
+                                }
+                                priceText = plainNumber(info.price)
+                                quoteDate = info.date
+                                quoteSource = info.source
+                                val sourceLabel = if (info.source == "eastmoney") "天天基金" else "Yahoo Finance"
+                                lookupHint = "已从 $sourceLabel 拉取：${info.name ?: info.key} · ${formatTrimMoney(info.price, info.currency)}（${info.date}）"
+                            }.onFailure { err ->
+                                error = "拉取行情失败：${err.message ?: "请检查网络或代码"}"
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                if (lookingUp) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = theme.primary,
+                    )
+                }
+            }
+            lookupHint?.let { hint ->
+                InfoBanner(text = hint, color = theme.income)
+            }
         }
         LedgerTextField(
             value = name,
@@ -497,11 +555,14 @@ fun HoldingEditorDialog(
         if (!editing) {
             LedgerTextField(
                 value = priceText,
-                onValueChange = { priceText = sanitizeDecimalInput(it) },
+                onValueChange = {
+                    priceText = sanitizeDecimalInput(it)
+                    quoteSource = "manual"
+                },
                 label = "最新价（可选，${currency}）",
-                placeholder = "例如 12.5",
+                placeholder = "留空保存后自动联网获取",
                 keyboardType = KeyboardType.Decimal,
-                supportingText = "留空则先记为「缺行情」，随时可用「快捷更新最新价」补上",
+                supportingText = "留空保存后将自动从 Yahoo / 天天基金拉取最新价，也可手动填写",
             )
             if (priceText.isNotBlank()) {
                 QuickDateField(value = quoteDate, onValueChange = { quoteDate = it }, label = "报价日期")
@@ -514,10 +575,12 @@ fun HoldingEditorDialog(
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
-                        text = if (existing.quotePrice != null) {
+                        text = if (priceText.isNotBlank()) {
+                            "待保存最新价：${priceText} $currency（$quoteDate · ${if (quoteSource == "eastmoney") "天天基金" else if (quoteSource == "yahoo") "Yahoo" else "手动"}）"
+                        } else if (existing.quotePrice != null) {
                             "当前最新价：${formatTrimMoney(existing.quotePrice!!, existing.currency)}（${existing.quoteDate ?: "--"}）"
                         } else {
-                            "当前缺行情：按 0 计，保存最新价后立即计入市值。"
+                            "当前缺行情：点击上方「联网拉取」或下方手动录入最新价。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.inkPrimary,
@@ -525,7 +588,7 @@ fun HoldingEditorDialog(
                     )
                     if (onQuickUpdateQuote != null) {
                         Spacer(Modifier.height(8.dp))
-                        SecondaryActionButton(text = "快捷更新最新价", onClick = onQuickUpdateQuote)
+                        SecondaryActionButton(text = "手动更新最新价", onClick = onQuickUpdateQuote)
                     }
                 }
             }
@@ -615,6 +678,8 @@ fun FxRatesDialog(
     state: MainUiState,
     onDismiss: () -> Unit,
     onSaveFxRate: (String, Double, String) -> Unit,
+    syncingMarket: Boolean = false,
+    onRefreshFx: (() -> Unit)? = null,
 ) {
     val theme = LocalLedgerTheme.current
     var currencyInput by remember { mutableStateOf("USD") }
@@ -647,12 +712,32 @@ fun FxRatesDialog(
 
     AppDialog(
         title = "管理汇率",
-        subtitle = "编辑任意币种兑 CNY 的汇率：1 单位该币种 = ? CNY；保存后立即用于全部折算。",
+        subtitle = "支持一键联网更新（复用 Mac 端 Yahoo 数据源）或手动覆盖任意币种兑 CNY 汇率。",
         onDismiss = onDismiss,
         confirmText = "保存汇率",
         onConfirm = { submitRate() },
         maxHeight = 720.dp,
     ) {
+        if (onRefreshFx != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SecondaryActionButton(
+                    text = if (syncingMarket) "正在联网更新汇率…" else "联网更新全部汇率（Yahoo）",
+                    onClick = { if (!syncingMarket) onRefreshFx() },
+                    modifier = Modifier.weight(1f),
+                )
+                if (syncingMarket) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = theme.primary,
+                    )
+                }
+            }
+        }
         FieldLabel("常用币种快捷选择")
         ChipPicker(
             options = DefaultCatalog.currencies.map { it.code },

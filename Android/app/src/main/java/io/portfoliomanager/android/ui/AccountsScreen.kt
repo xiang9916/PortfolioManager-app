@@ -2,32 +2,41 @@
 
 package io.portfoliomanager.android.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -42,9 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -54,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.portfoliomanager.android.data.market.AssetLookupResult
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.AccountBalance
 import io.portfoliomanager.android.domain.AccountType
@@ -64,6 +74,7 @@ import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.PositionValuation
 import io.portfoliomanager.android.domain.Quote
+import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 
 private data class AccountEditorTarget(val account: Account?)
@@ -82,7 +93,7 @@ private data class QuoteEditorTarget(
     val currentDate: String?,
 )
 
-/** 账户页：主题渐变净资产卡 + 资金/信用/投资分组 + 多市场证券持仓 + 主题色悬浮转账按钮。 */
+/** 账户页：极简顶栏 + 深靛紫渐变净资产主卡 + 一体化可折叠白底分组卡片 + 黄色悬浮转账球。 */
 @Composable
 fun AccountsScreen(
     state: MainUiState,
@@ -93,7 +104,12 @@ fun AccountsScreen(
     onSaveHolding: (Asset, Holding, Quote?) -> Unit,
     onDeleteHolding: (String) -> Unit,
     onUpdateQuote: (String, Double, String) -> Unit,
+    onLookupAsset: (String, (Result<AssetLookupResult>) -> Unit) -> Unit = { _, cb ->
+        cb(Result.failure(UnsupportedOperationException("当前环境未启用联网查询")))
+    },
+    onRefreshMarket: () -> Unit = {},
     onSaveFxRate: (String, Double, String) -> Unit,
+    onRefreshFx: () -> Unit = {},
     onTransfer: (LedgerTransaction, (Boolean) -> Unit) -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
@@ -105,8 +121,8 @@ fun AccountsScreen(
     var showFxDialog by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
     var fundsExpanded by rememberSaveable { mutableStateOf(true) }
-    var creditExpanded by rememberSaveable { mutableStateOf(true) }
-    var investExpanded by rememberSaveable { mutableStateOf(true) }
+    var creditExpanded by rememberSaveable { mutableStateOf(false) }
+    var investExpanded by rememberSaveable { mutableStateOf(false) }
     var marketFilterName by rememberSaveable { mutableStateOf<String?>(null) }
     val marketFilter: AssetMarket? = marketFilterName?.let { name -> AssetMarket.entries.firstOrNull { it.name == name } }
 
@@ -141,32 +157,62 @@ fun AccountsScreen(
     Box(modifier = Modifier.fillMaxSize().background(theme.pageBg)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
+            contentPadding = PaddingValues(
+                start = LedgerDimens.ScreenHorizontalPadding,
+                end = LedgerDimens.ScreenHorizontalPadding,
+                bottom = LedgerDimens.AccountsScrollBottomClearance,
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "accounts-top") {
                 Column(modifier = Modifier.statusBarsPadding()) {
-                    LedgerTopBar(
-                        modifier = Modifier.padding(horizontal = 0.dp),
-                        left = {
-                            Row(
-                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showCurrencyPicker = true },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("所有", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = theme.primary)
-                                Spacer(Modifier.width(2.dp))
-                                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "切换展示币种", tint = theme.primary, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { showCurrencyPicker = true }
+                                .padding(horizontal = 2.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "所有",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.primary,
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "切换展示币种",
+                                tint = theme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            if (state.displayCurrency != "CNY") {
+                                Spacer(Modifier.width(5.dp))
                                 Pill(text = state.displayCurrency, color = theme.primary, background = theme.barBg)
                             }
-                        },
-                        center = {},
-                        right = {
-                            CircleIconButton(onClick = { showAddMenu = true }, size = 36.dp) {
-                                Icon(Icons.Filled.Add, contentDescription = "添加账户或持仓", tint = theme.primary, modifier = Modifier.size(22.dp))
-                            }
-                        },
-                    )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        CircleIconButton(
+                            onClick = { showAddMenu = true },
+                            size = 34.dp,
+                            containerColor = theme.barBg,
+                            contentColor = theme.primary,
+                            contentDescription = "添加账户或持仓",
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "添加账户或持仓",
+                                tint = theme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -182,106 +228,100 @@ fun AccountsScreen(
             if (state.missingFxCurrencies.isNotEmpty()) {
                 item(key = "accounts-fx-warning") {
                     InfoBanner(
-                        text = "缺少汇率：${state.missingFxCurrencies.sorted().joinToString("、")}（按 1:1 估算，可在右上角汇率管理中设置）",
+                        text = "缺少汇率：${state.missingFxCurrencies.sorted().joinToString("、")}（按 1:1 估算，可点击主卡右上角更新汇率）",
                         color = theme.expense,
                     )
                 }
             }
 
+            // 1. 资金账户（折叠态紧凑单行白卡；展开态一体化白底大卡片 + 内缩极细分割线）
             item(key = "funding-group") {
-                SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                    GroupHeader(
-                        title = "资金账户",
-                        trailing = "余额 ${if (masked) "****" else state.displayMoney(fundingTotalCny)}",
-                        trailingColor = theme.primary,
-                        expanded = fundsExpanded,
-                        onToggle = { fundsExpanded = !fundsExpanded },
-                    )
-                    if (fundsExpanded && fundingAccounts.isEmpty()) {
+                CollapsibleAccountGroupCard(
+                    title = "资金账户",
+                    summaryPrefix = "余额 ",
+                    summaryAmount = if (masked) "****" else state.displayMoney(fundingTotalCny),
+                    summaryColor = theme.inkPrimary,
+                    expanded = fundsExpanded,
+                    onToggle = { fundsExpanded = !fundsExpanded },
+                ) {
+                    if (fundingAccounts.isEmpty()) {
                         EmptyHint("还没有资金账户，点击右上角 + 新建。")
-                    }
-                }
-            }
-            if (fundsExpanded && fundingAccounts.isNotEmpty()) {
-                items(
-                    items = fundingAccounts,
-                    key = { account -> "funding-account-${account.id}" },
-                    contentType = { "funding-account" },
-                ) { account ->
-                    SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp)) {
-                        AccountRow(
-                            account = account,
-                            balance = balancesById[account.id],
-                            masked = masked,
-                            isCredit = false,
-                            onClick = { accountEditor = AccountEditorTarget(account) },
-                        )
+                    } else {
+                        fundingAccounts.forEachIndexed { index, account ->
+                            if (index > 0) InsetRowDivider()
+                            AccountRow(
+                                account = account,
+                                balance = balancesById[account.id],
+                                masked = masked,
+                                isCredit = false,
+                                onClick = { accountEditor = AccountEditorTarget(account) },
+                            )
+                        }
                     }
                 }
             }
 
+            // 2. 信用账户（欠款语义珊瑚红）
             item(key = "credit-group") {
-                SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                    GroupHeader(
-                        title = "信用账户",
-                        trailing = "欠款 ${if (masked) "****" else state.displayMoney(creditDebtCny)}",
-                        trailingColor = theme.expense,
-                        expanded = creditExpanded,
-                        onToggle = { creditExpanded = !creditExpanded },
-                    )
-                    if (creditExpanded && creditAccounts.isEmpty()) {
+                CollapsibleAccountGroupCard(
+                    title = "信用账户",
+                    summaryPrefix = "欠款 ",
+                    summaryAmount = if (masked) "****" else state.displayMoney(creditDebtCny),
+                    summaryColor = theme.expense,
+                    expanded = creditExpanded,
+                    onToggle = { creditExpanded = !creditExpanded },
+                ) {
+                    if (creditAccounts.isEmpty()) {
                         EmptyHint("还没有信用账户，点击右上角 + 新建信用卡。")
-                    }
-                }
-            }
-            if (creditExpanded && creditAccounts.isNotEmpty()) {
-                items(
-                    items = creditAccounts,
-                    key = { account -> "credit-account-${account.id}" },
-                    contentType = { "credit-account" },
-                ) { account ->
-                    SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp)) {
-                        AccountRow(
-                            account = account,
-                            balance = balancesById[account.id],
-                            masked = masked,
-                            isCredit = true,
-                            onClick = { accountEditor = AccountEditorTarget(account) },
-                        )
+                    } else {
+                        creditAccounts.forEachIndexed { index, account ->
+                            if (index > 0) InsetRowDivider()
+                            AccountRow(
+                                account = account,
+                                balance = balancesById[account.id],
+                                masked = masked,
+                                isCredit = true,
+                                onClick = { accountEditor = AccountEditorTarget(account) },
+                            )
+                        }
                     }
                 }
             }
 
+            // 3. 投资（一体化白底大卡片：含联网刷新行情、总成本/未实现利得、市场过滤与持仓明细）
             item(key = "invest-group") {
-                SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                    GroupHeader(
-                        title = "投资",
-                        trailing = if (masked) "****" else formatTrimMoney(valuation.totalMarketValueCny, "CNY"),
-                        trailingColor = theme.primary,
-                        expanded = investExpanded,
-                        onToggle = { investExpanded = !investExpanded },
-                        titleAccessory = {
-                            AddHoldingButton(onClick = { holdingEditor = HoldingEditorTarget(null, null, null) })
-                        },
-                    )
-                }
-            }
-            if (investExpanded) {
-                item(key = "invest-summary") {
-                    SectionCard {
-                        // 汇总条：总成本 / 未实现资本利得（金额 + 百分比）
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CollapsibleAccountGroupCard(
+                    title = "投资",
+                    summaryPrefix = "",
+                    summaryAmount = if (masked) "****" else state.displayMoney(valuation.totalMarketValueCny),
+                    summaryColor = theme.inkPrimary,
+                    expanded = investExpanded,
+                    onToggle = { investExpanded = !investExpanded },
+                ) {
+                    // 汇总指标与快捷操作区（紧贴顶部，高密度）
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("总成本", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = if (masked) "****" else formatTrimMoney(costTotal, "CNY"),
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                                     fontWeight = FontWeight.Bold,
                                     color = theme.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Column(modifier = Modifier.weight(1.2f), horizontalAlignment = Alignment.End) {
+                            Column(modifier = Modifier.weight(1.25f), horizontalAlignment = Alignment.End) {
                                 Text("未实现资本利得", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
                                 Spacer(Modifier.height(2.dp))
                                 val pnlColor = if (pnl >= 0.0) theme.income else theme.expense
@@ -294,7 +334,7 @@ fun AccountsScreen(
                                             if (pnlRatio != null) append("（${formatPercent(pnlRatio)}）")
                                         }
                                     },
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                                     fontWeight = FontWeight.Bold,
                                     color = pnlColor,
                                     maxLines = 1,
@@ -302,8 +342,7 @@ fun AccountsScreen(
                                 )
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
-                        // 境内/境外资金池占比条
+                        Spacer(Modifier.height(10.dp))
                         val shareText = if (poolTotal > 0.0) {
                             "境内 ${formatPercent(domesticShare * 100.0, 0, signed = false)} · 境外 ${formatPercent((1.0 - domesticShare) * 100.0, 0, signed = false)}"
                         } else {
@@ -311,49 +350,64 @@ fun AccountsScreen(
                         }
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("资金池占比", style = MaterialTheme.typography.labelSmall, color = theme.textMuted, modifier = Modifier.weight(1f))
-                            Text(shareText, style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
+                            Text(shareText, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = theme.textMuted)
                         }
                         Spacer(Modifier.height(5.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(theme.trackGray),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(theme.trackGray),
                         ) {
                             if (poolTotal > 0.0 && domesticShare > 0.0) {
-                                Box(modifier = Modifier.fillMaxWidth(domesticShare.toFloat()).height(8.dp).background(theme.primary))
+                                Box(modifier = Modifier.fillMaxWidth(domesticShare.toFloat()).height(6.dp).background(theme.primary))
                             }
                             if (poolTotal > 0.0 && domesticShare < 1.0) {
-                                Box(modifier = Modifier.fillMaxWidth(1f).height(8.dp).background(theme.accent))
+                                Box(modifier = Modifier.fillMaxWidth(1f).height(6.dp).background(theme.accent))
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
+                        // 市场筛选芯片单独成行：6 个选项在常见移动宽度下完整展示不截断
                         Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            QuickChip(label = "全部", selected = marketFilter == null, onClick = { marketFilterName = null })
+                            CompactFilterChip(label = "全部", selected = marketFilter == null) { marketFilterName = null }
                             AssetMarket.entries.forEach { market ->
-                                QuickChip(
+                                CompactFilterChip(
                                     label = market.name,
                                     selected = marketFilter == market,
-                                    onClick = { marketFilterName = market.name },
-                                )
+                                ) { marketFilterName = market.name }
                             }
                         }
-                    }
-                }
-                if (filteredPositions.isEmpty()) {
-                    item(key = "invest-empty") {
-                        SectionCard {
-                            EmptyHint(if (marketFilter == null) "暂无证券持仓，点击「+ 持仓」录入。" else "该市场暂无持仓。")
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Spacer(Modifier.weight(1f))
+                            RefreshMarketButton(
+                                syncing = state.syncingMarket,
+                                onClick = onRefreshMarket,
+                            )
+                            AddHoldingButton(onClick = { holdingEditor = HoldingEditorTarget(null, null, null) })
                         }
                     }
-                } else {
-                    items(
-                        items = filteredPositions,
-                        key = { position -> "holding-${position.assetKey}" },
-                        contentType = { "holding" },
-                    ) { position ->
-                        SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp)) {
+
+                    FullRowDivider()
+
+                    if (filteredPositions.isEmpty()) {
+                        EmptyHint(
+                            if (marketFilter == null) "暂无证券持仓，点击「+ 持仓」录入并自动获取行情。" else "该市场暂无持仓。",
+                        )
+                    } else {
+                        filteredPositions.forEachIndexed { index, position ->
+                            if (index > 0) InsetRowDivider()
                             HoldingRow(
                                 position = position,
                                 missingAsset = position.assetKey in valuation.missingAssetKeys,
@@ -370,14 +424,27 @@ fun AccountsScreen(
                     }
                 }
             }
+
+            item(key = "accounts-disclaimer") {
+                Text(
+                    text = "数据有延迟，且数据仅供参考，不作投资使用",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.textMuted.copy(alpha = 0.78f),
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
 
-        // 右下角主题强调色圆形悬浮转账按钮 ⇄
+        // 右下角黄色圆形转账悬浮球 ⇄：严格定位于悬浮毛玻璃底栏正上方，绝不重叠遮挡
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 18.dp)
-                .size(58.dp)
+                .navigationBarsPadding()
+                .padding(end = 18.dp, bottom = LedgerDimens.TransferFabBottomOffset)
+                .size(LedgerDimens.TransferFabSize)
                 .clip(CircleShape)
                 .clickable { showTransfer = true }
                 .semantics {
@@ -390,7 +457,7 @@ fun AccountsScreen(
             shadowElevation = 6.dp,
         ) {
             Box(contentAlignment = Alignment.Center) {
-                SwapArrowsGlyph(tint = theme.accentInk, size = 27.dp)
+                SwapArrowsGlyph(tint = theme.accentInk, size = 25.dp)
             }
         }
     }
@@ -425,7 +492,7 @@ fun AccountsScreen(
             }
             AddMenuRow(
                 title = "新增证券持仓",
-                subtitle = "支持 US / HK / CN / JP / SG 五市场，自动识别市场与资金池",
+                subtitle = "支持 US / HK / CN / JP / SG 五市场，复用 Mac 端行情自动更新",
                 accent = theme.income,
                 glyph = CategoryGlyph.TREND_UP,
             ) {
@@ -465,6 +532,7 @@ fun AccountsScreen(
                 onDeleteHolding(assetKey)
                 holdingEditor = null
             },
+            onLookupAsset = onLookupAsset,
             onQuickUpdateQuote = {
                 val position = target.existing
                 if (position != null) {
@@ -499,8 +567,10 @@ fun AccountsScreen(
     if (showFxDialog) {
         FxRatesDialog(
             state = state,
+            syncingMarket = state.syncingMarket,
             onDismiss = { showFxDialog = false },
             onSaveFxRate = onSaveFxRate,
+            onRefreshFx = onRefreshFx,
         )
     }
 
@@ -513,6 +583,7 @@ fun AccountsScreen(
     }
 }
 
+/** 深靛紫渐变净资产主卡：左显隐眼标 / 中净资产标题 / 右趋势标，居中大号白色金额，底栏总资产/总负债双列上下排布。 */
 @Composable
 private fun NetWorthHeroCard(
     state: MainUiState,
@@ -522,72 +593,82 @@ private fun NetWorthHeroCard(
 ) {
     val theme = LocalLedgerTheme.current
     val summary = state.netWorthSummary
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(LedgerDimens.HeroCardRadius)
     val assetsDisplay = state.convertFromCny(summary.totalAssetsCny)
     val debtDisplay = state.convertFromCny(summary.creditCardDebtCny)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Brush.linearGradient(theme.heroStops))
-            .border(1.dp, theme.hairline, shape),
+            .background(Brush.linearGradient(theme.netWorthHeroStops)),
     ) {
-        // 底部 Canvas 半透明波浪装饰层
-        androidx.compose.foundation.Canvas(modifier = Modifier.matchParentSize()) {
+        // 极浅柔光层次：右上轻径向高光 + 底部微妙弧光，保持中央金额区域完全纯净
+        Canvas(modifier = Modifier.matchParentSize()) {
             val w = size.width
             val h = size.height
-            val wave1 = Path().apply {
-                moveTo(0f, h * 0.66f)
-                cubicTo(w * 0.18f, h * 0.56f, w * 0.30f, h * 0.78f, w * 0.50f, h * 0.72f)
-                cubicTo(w * 0.68f, h * 0.66f, w * 0.80f, h * 0.52f, w, h * 0.64f)
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
-            drawPath(wave1, theme.primary.copy(alpha = 0.08f))
-            val wave2 = Path().apply {
-                moveTo(0f, h * 0.80f)
-                cubicTo(w * 0.22f, h * 0.70f, w * 0.36f, h * 0.90f, w * 0.58f, h * 0.82f)
-                cubicTo(w * 0.74f, h * 0.76f, w * 0.86f, h * 0.70f, w, h * 0.78f)
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
-            drawPath(wave2, theme.primary.copy(alpha = 0.06f))
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.09f), Color.Transparent),
+                    center = Offset(w * 0.90f, h * 0.14f),
+                    radius = w * 0.62f,
+                ),
+            )
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.045f)),
+                    startY = h * 0.62f,
+                    endY = h,
+                ),
+            )
         }
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 CircleIconButton(
                     onClick = onTogglePrivacy,
-                    size = 34.dp,
-                    containerColor = theme.barBg,
-                    contentColor = theme.primary,
+                    size = 32.dp,
+                    containerColor = theme.heroBadgeBg,
+                    contentColor = theme.heroOnSurface,
                     contentDescription = if (masked) "显示金额" else "隐藏金额",
                 ) {
-                    EyeGlyph(open = !masked, tint = theme.primary, size = 18.dp)
+                    EyeGlyph(open = !masked, tint = theme.heroOnSurface, size = 17.dp)
                 }
-                Spacer(Modifier.weight(1f))
-                Pill(text = state.displayCurrency, color = theme.primary, background = theme.barBg)
-                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "净资产",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = theme.heroOnSurface.copy(alpha = 0.92f),
+                    textAlign = TextAlign.Center,
+                )
                 CircleIconButton(
                     onClick = onOpenFx,
-                    size = 34.dp,
-                    containerColor = theme.barBg,
-                    contentColor = theme.primary,
-                    contentDescription = "汇率管理",
+                    size = 32.dp,
+                    containerColor = theme.heroBadgeBg,
+                    contentColor = theme.heroOnSurface,
+                    contentDescription = "汇率与折算管理",
                 ) {
-                    SwapArrowsGlyph(tint = theme.primary, size = 18.dp)
+                    TrendLineGlyph(tint = theme.heroOnSurface, size = 17.dp)
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("净资产", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
-                Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
                     text = if (masked) "****" else formatTrimMoney(summary.netWorthDisplay, state.displayCurrency),
-                    fontSize = 34.sp,
+                    fontSize = 33.sp,
+                    lineHeight = 38.sp,
                     fontWeight = FontWeight.Bold,
-                    color = theme.inkPrimary,
+                    color = theme.heroOnSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
@@ -596,34 +677,233 @@ private fun NetWorthHeroCard(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = "≈ ${formatTrimMoney(summary.netWorthCny, "CNY")}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.textMuted,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = theme.heroOnSurfaceMuted,
+                        maxLines = 1,
                     )
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text("总资产", style = MaterialTheme.typography.labelSmall, color = theme.textSecondary)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (masked) "****" else formatTrimMoney(assetsDisplay, state.displayCurrency),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = theme.inkPrimary,
-                    )
-                }
-                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                    Text("总负债", style = MaterialTheme.typography.labelSmall, color = theme.textSecondary)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (masked) "****" else formatTrimMoney(debtDisplay, state.displayCurrency),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = theme.primary,
-                    )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HeroBottomMetric(
+                    label = "总资产",
+                    value = if (masked) "****" else formatTrimMoney(assetsDisplay, state.displayCurrency),
+                    modifier = Modifier.weight(1f),
+                )
+                HeroBottomMetric(
+                    label = "总负债",
+                    value = if (masked) "****" else formatTrimMoney(debtDisplay, state.displayCurrency),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroBottomMetric(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    val theme = LocalLedgerTheme.current
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = theme.heroOnSurfaceMuted,
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold,
+            color = theme.heroOnSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * 一体化可折叠白底分组卡片：
+ * - 折叠态：紧凑单行白卡（左靛紫标题，右语义色汇总金额与平滑旋转箭头）；
+ * - 展开态：合并为一体化白底大卡片，内部由调用方填充高密度行与内缩极细分割线。
+ */
+@Composable
+private fun CollapsibleAccountGroupCard(
+    title: String,
+    summaryPrefix: String,
+    summaryAmount: String,
+    summaryColor: Color,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "group_arrow_rotation",
+    )
+    val container = if (theme.isDark) theme.surfaceElevated else theme.surface
+    val border = if (theme.isDark) {
+        BorderStroke(1.dp, theme.hairline.copy(alpha = 0.78f))
+    } else {
+        BorderStroke(1.dp, theme.hairline)
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(LedgerDimens.CardRadius),
+        color = container,
+        contentColor = theme.inkPrimary,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = border,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.primary,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "$summaryPrefix$summaryAmount",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = summaryColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = if (expanded) "折叠" else "展开",
+                    tint = theme.primary.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .size(19.dp)
+                        .rotate(arrowRotation),
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(animationSpec = tween(200)) + fadeIn(animationSpec = tween(160)),
+                exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(140)),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    FullRowDivider()
+                    content()
+                    Spacer(Modifier.height(4.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FullRowDivider() {
+    val theme = LocalLedgerTheme.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .height(LedgerDimens.DividerThickness)
+            .background(theme.insetDivider),
+    )
+}
+
+@Composable
+private fun InsetRowDivider() {
+    val theme = LocalLedgerTheme.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = LedgerDimens.RowDividerInset, end = 16.dp)
+            .height(LedgerDimens.DividerThickness)
+            .background(theme.insetDivider),
+    )
+}
+
+@Composable
+private fun CompactFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val shape = RoundedCornerShape(50)
+    Surface(
+        modifier = Modifier
+            .clip(shape)
+            .clickable(onClick = onClick),
+        shape = shape,
+        color = if (selected) theme.primary else theme.subtleTagBg,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else theme.textSecondary,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun RefreshMarketButton(
+    syncing: Boolean,
+    onClick: () -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val shape = RoundedCornerShape(50)
+    Surface(
+        modifier = Modifier
+            .clip(shape)
+            .clickable(enabled = !syncing, onClick = onClick),
+        shape = shape,
+        color = theme.subtleTagBg,
+        contentColor = theme.primary,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (syncing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.6.dp,
+                    color = theme.primary,
+                )
+            } else {
+                RefreshGlyph(tint = theme.primary, size = 13.dp)
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (syncing) "更新中" else "刷新",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -632,7 +912,9 @@ private fun NetWorthHeroCard(
 private fun AddHoldingButton(onClick: () -> Unit) {
     val theme = LocalLedgerTheme.current
     Surface(
-        modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick),
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(50),
         color = theme.barBg,
         contentColor = theme.primary,
@@ -640,56 +922,31 @@ private fun AddHoldingButton(onClick: () -> Unit) {
         Text(
             text = "+ 持仓",
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
         )
     }
 }
 
+/** 轻量极简内联标签（用于「不计入总资产」等次要标识，降低视觉重量）。 */
 @Composable
-private fun GroupHeader(
-    title: String,
-    trailing: String,
-    trailingColor: Color,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    titleAccessory: (@Composable () -> Unit)? = null,
-) {
+private fun SubtleInlineTag(text: String) {
     val theme = LocalLedgerTheme.current
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = theme.subtleTagBg,
+        contentColor = theme.textMuted,
     ) {
         Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = theme.inkPrimary,
-        )
-        if (titleAccessory != null) {
-            Spacer(Modifier.width(8.dp))
-            titleAccessory()
-        }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = trailing,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = trailingColor,
+            text = text,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-        )
-        Spacer(Modifier.width(2.dp))
-        Icon(
-            imageVector = Icons.Filled.KeyboardArrowDown,
-            contentDescription = if (expanded) "折叠" else "展开",
-            tint = theme.textMuted,
-            modifier = Modifier.size(20.dp).rotate(if (expanded) 180f else 0f),
         )
     }
-    Spacer(Modifier.height(4.dp))
 }
 
 @Composable
@@ -704,22 +961,31 @@ private fun AccountRow(
     val localBalance = balance?.balance ?: account.initialBalance
     val debt = balance?.outstandingDebt ?: maxOf(0.0, -localBalance)
     val subtitle = buildString {
+        if (account.cardTail.isNotBlank()) {
+            append(account.cardTail)
+            append(" · ")
+        }
         append(accountTypeLabel(account.type))
-        append(" · ")
-        append(account.currency.uppercase())
-        if (account.cardTail.isNotBlank()) append(" · ${account.cardTail}")
+        if (account.currency.uppercase() != "CNY") {
+            append(" · ")
+            append(account.currency.uppercase())
+        }
     }
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 9.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AccountIcon(account = account, size = 38.dp)
-        Spacer(Modifier.width(11.dp))
+        AccountIcon(account = account, size = LedgerDimens.RowIconSize)
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = account.name,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = theme.inkPrimary,
                     maxLines = 1,
@@ -728,10 +994,10 @@ private fun AccountRow(
                 )
                 if (!account.includeInAssets) {
                     Spacer(Modifier.width(6.dp))
-                    Pill(text = "不计入总资产", color = theme.textMuted, background = theme.trackGray.copy(alpha = 0.6f))
+                    SubtleInlineTag("不计入总资产")
                 }
             }
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(1.5.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
@@ -743,47 +1009,55 @@ private fun AccountRow(
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {
             if (masked) {
-                Text("****", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = theme.inkPrimary)
+                Text(
+                    text = "****",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = theme.inkPrimary,
+                    maxLines = 1,
+                )
             } else if (isCredit) {
                 Text(
                     text = if (debt > 0.0) "-${formatTrimMoney(debt, account.currency)}" else formatTrimMoney(0.0, account.currency),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = if (debt > 0.0) theme.expense else theme.inkPrimary,
                     maxLines = 1,
                 )
             } else {
                 Text(
                     text = formatTrimMoney(localBalance, account.currency),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = theme.inkPrimary,
                     maxLines = 1,
                 )
             }
-            Spacer(Modifier.height(2.dp))
             if (isCredit) {
                 val limit = account.creditLimit
+                Spacer(Modifier.height(1.5.dp))
                 Text(
                     text = when {
                         masked -> "额度 ****"
                         limit != null && limit > 0.0 -> "额度 ${formatTrimMoney(limit, account.currency)}"
                         else -> "未设额度"
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = theme.textMuted,
                     maxLines = 1,
                 )
-            } else {
+            } else if (account.currency.uppercase() != "CNY") {
                 val cnyText = balance?.balanceCny ?: 0.0
-                if (account.currency.uppercase() != "CNY") {
-                    Text(
-                        text = "≈ ${formatTrimMoney(cnyText, "CNY")}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.textMuted,
-                        maxLines = 1,
-                    )
-                }
+                Spacer(Modifier.height(1.5.dp))
+                Text(
+                    text = if (masked) "≈ ****" else "≈ ${formatTrimMoney(cnyText, "CNY")}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = theme.textMuted,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -802,55 +1076,80 @@ private fun HoldingRow(
     val pnlColor = if (position.unrealizedPnlCny >= 0.0) theme.income else theme.expense
     val marketTag = position.market?.name ?: "未识别"
     val poolTag = if (position.pool == Pool.DOMESTIC) "境内" else "境外"
+    val metaLine = buildString {
+        append(position.assetKey)
+        append(" · ")
+        append(marketTag)
+        append(" · ")
+        append(poolTag)
+        if (hasQuote && !masked) {
+            append(" · ")
+            append(formatTrimMoney(position.quotePrice!!, position.currency))
+        }
+    }
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 9.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        HoldingIcon(market = position.market, size = 40.dp)
-        Spacer(Modifier.width(11.dp))
+        HoldingIcon(market = position.market, size = LedgerDimens.RowIconSize)
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = position.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = theme.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (missingAsset) {
+                    Spacer(Modifier.width(6.dp))
+                    SubtleInlineTag("缺档案")
+                }
+            }
+            Spacer(Modifier.height(1.5.dp))
             Text(
-                text = position.name,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = theme.inkPrimary,
+                text = metaLine,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = theme.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(3.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = position.assetKey,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-                Pill(text = marketTag, color = theme.primary, background = theme.barBg)
-                Pill(text = poolTag, color = theme.textMuted, background = theme.trackGray)
-                if (missingAsset) Pill(text = "缺档案", color = theme.expense)
-            }
         }
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = if (masked) "****" else formatTrimMoney(position.marketValueCny, "CNY"),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = theme.inkPrimary,
                 maxLines = 1,
             )
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(1.5.dp))
             if (!hasQuote) {
-                Text("缺行情", style = MaterialTheme.typography.labelSmall, color = theme.expense, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "缺行情",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.expense,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
             } else if (masked) {
                 Text("****", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
             } else {
                 Text(
                     text = pnlRatio?.let { formatPercent(it) } ?: "--",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = pnlColor,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
                 )
             }
         }
@@ -867,7 +1166,10 @@ private fun AddMenuRow(
 ) {
     val theme = LocalLedgerTheme.current
     Surface(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         color = theme.trackGray.copy(alpha = 0.65f),
     ) {

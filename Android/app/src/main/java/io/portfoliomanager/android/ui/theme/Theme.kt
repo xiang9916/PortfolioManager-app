@@ -13,6 +13,27 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/** 全局尺寸与层级 Design Token：统一圆角、间距、分割线、悬浮底栏与留白。 */
+object LedgerDimens {
+    val ScreenHorizontalPadding: Dp = 16.dp
+    val CardRadius: Dp = 18.dp
+    val HeroCardRadius: Dp = 20.dp
+    val DialogRadius: Dp = 24.dp
+    val FloatingBarRadius: Dp = 32.dp
+    val FloatingBarHeight: Dp = 62.dp
+    val FloatingBarHorizontalMargin: Dp = 16.dp
+    val FloatingBarBottomMargin: Dp = 10.dp
+    val DividerThickness: Dp = 0.5.dp
+    val RowIconSize: Dp = 32.dp
+    val RowDividerInset: Dp = 56.dp
+    val TransferFabSize: Dp = 54.dp
+    val TransferFabBottomOffset: Dp = 88.dp
+    val ScrollBottomClearance: Dp = 108.dp
+    val AccountsScrollBottomClearance: Dp = 164.dp
+}
 
 // ---- 卡片记账品牌色板（图标与图表等固定品牌色） ----
 val BrandIndigo = Color(0xFF5553A6)
@@ -61,6 +82,8 @@ private data class PresetPalette(
     val keyBgDark: Color,
     val heroStopsLight: List<Color>,
     val heroStopsDark: List<Color>,
+    val netWorthHeroStopsLight: List<Color>,
+    val netWorthHeroStopsDark: List<Color>,
 )
 
 private fun paletteFor(preset: LedgerThemePreset): PresetPalette = when (preset) {
@@ -74,6 +97,8 @@ private fun paletteFor(preset: LedgerThemePreset): PresetPalette = when (preset)
         keyBgDark = Color(0xFF3A3320),
         heroStopsLight = listOf(Color(0xFFFEF4DD), Color(0xFFFEEFC3), Color(0xFFFCEAB6)),
         heroStopsDark = listOf(Color(0xFF2C2923), Color(0xFF3E392E), Color(0xFF353027)),
+        netWorthHeroStopsLight = listOf(Color(0xFF5D5BB0), Color(0xFF504EA0), Color(0xFF454391)),
+        netWorthHeroStopsDark = listOf(Color(0xFF47458B), Color(0xFF3A3875), Color(0xFF2E2D60)),
     )
     LedgerThemePreset.SAKURA_TEAL -> PresetPalette(
         accent = Color(0xFFF8B7B4),
@@ -85,6 +110,8 @@ private fun paletteFor(preset: LedgerThemePreset): PresetPalette = when (preset)
         keyBgDark = Color(0xFF3C2828),
         heroStopsLight = listOf(Color(0xFFFDE8E7), Color(0xFFFEDEDD), Color(0xFFFDD3D2)),
         heroStopsDark = listOf(Color(0xFF2A1E1E), Color(0xFF3A2929), Color(0xFF312222)),
+        netWorthHeroStopsLight = listOf(Color(0xFF42918B), Color(0xFF357E78), Color(0xFF2B6C67)),
+        netWorthHeroStopsDark = listOf(Color(0xFF2E6864), Color(0xFF245450), Color(0xFF1B423F)),
     )
     LedgerThemePreset.PEACH_BLUE -> PresetPalette(
         accent = Color(0xFFFFBB9A),
@@ -96,6 +123,8 @@ private fun paletteFor(preset: LedgerThemePreset): PresetPalette = when (preset)
         keyBgDark = Color(0xFF3E2E26),
         heroStopsLight = listOf(Color(0xFFFFE8DD), Color(0xFFFFDED0), Color(0xFFFFD8C7)),
         heroStopsDark = listOf(Color(0xFF272321), Color(0xFF3D3633), Color(0xFF332C29)),
+        netWorthHeroStopsLight = listOf(Color(0xFF617AC7), Color(0xFF4F68B5), Color(0xFF4158A1)),
+        netWorthHeroStopsDark = listOf(Color(0xFF425799), Color(0xFF34467F), Color(0xFF293868)),
     )
     LedgerThemePreset.MINT_LILAC -> PresetPalette(
         accent = Color(0xFF78D8D7),
@@ -107,6 +136,8 @@ private fun paletteFor(preset: LedgerThemePreset): PresetPalette = when (preset)
         keyBgDark = Color(0xFF1F3636),
         heroStopsLight = listOf(Color(0xFFDDF7F6), Color(0xFFC4F1EF), Color(0xFFB2ECE9)),
         heroStopsDark = listOf(Color(0xFF1D2625), Color(0xFF263837), Color(0xFF21302F)),
+        netWorthHeroStopsLight = listOf(Color(0xFF8467AD), Color(0xFF71559A), Color(0xFF604687)),
+        netWorthHeroStopsDark = listOf(Color(0xFF5D487F), Color(0xFF4B3968), Color(0xFF3C2D54)),
     )
 }
 
@@ -120,6 +151,10 @@ data class LedgerThemeTokens(
     val barBg: Color,
     val keyBg: Color,
     val heroStops: List<Color>,
+    val netWorthHeroStops: List<Color>,
+    val heroOnSurface: Color,
+    val heroOnSurfaceMuted: Color,
+    val heroBadgeBg: Color,
     val pageBg: Color,
     val surface: Color,
     val surfaceElevated: Color,
@@ -127,7 +162,13 @@ data class LedgerThemeTokens(
     val textSecondary: Color,
     val textMuted: Color,
     val hairline: Color,
+    val insetDivider: Color,
+    val subtleTagBg: Color,
     val trackGray: Color,
+    val glassBarBg: Color,
+    val glassBarBorder: Color,
+    val glassActivePillBg: Color,
+    val glassTabIconInactive: Color,
     val securityCardBg: Color,
     val securityCardAccent: Color,
     val securityTileBg: Color,
@@ -150,6 +191,10 @@ fun ledgerThemeTokens(preset: LedgerThemePreset, darkTheme: Boolean): LedgerThem
             barBg = palette.barBgDark,
             keyBg = palette.keyBgDark,
             heroStops = palette.heroStopsDark,
+            netWorthHeroStops = palette.netWorthHeroStopsDark,
+            heroOnSurface = Color.White,
+            heroOnSurfaceMuted = Color.White.copy(alpha = 0.78f),
+            heroBadgeBg = Color.White.copy(alpha = 0.16f),
             pageBg = Color(0xFF121320),
             surface = Color(0xFF1B1D2E),
             surfaceElevated = Color(0xFF23263B),
@@ -157,7 +202,13 @@ fun ledgerThemeTokens(preset: LedgerThemePreset, darkTheme: Boolean): LedgerThem
             textSecondary = Color(0xFFB4B8C9),
             textMuted = Color(0xFF8B90A8),
             hairline = Color(0xFF2D3048),
+            insetDivider = Color(0xFF2A2E46),
+            subtleTagBg = Color(0xFF262940),
             trackGray = Color(0xFF272A40),
+            glassBarBg = Color(0xFF1E2134).copy(alpha = 0.88f),
+            glassBarBorder = Color.White.copy(alpha = 0.11f),
+            glassActivePillBg = Color.White.copy(alpha = 0.13f),
+            glassTabIconInactive = Color(0xFF666C8A),
             securityCardBg = Color(0xFF142D24),
             securityCardAccent = Color(0xFF5BE0AC),
             securityTileBg = Color(0xFF1C3A2F),
@@ -176,6 +227,10 @@ fun ledgerThemeTokens(preset: LedgerThemePreset, darkTheme: Boolean): LedgerThem
             barBg = palette.barBgLight,
             keyBg = palette.keyBgLight,
             heroStops = palette.heroStopsLight,
+            netWorthHeroStops = palette.netWorthHeroStopsLight,
+            heroOnSurface = Color.White,
+            heroOnSurfaceMuted = Color.White.copy(alpha = 0.80f),
+            heroBadgeBg = Color.White.copy(alpha = 0.17f),
             pageBg = Color(0xFFF6F7FA),
             surface = Color(0xFFFFFFFF),
             surfaceElevated = Color(0xFFFFFFFF),
@@ -183,7 +238,13 @@ fun ledgerThemeTokens(preset: LedgerThemePreset, darkTheme: Boolean): LedgerThem
             textSecondary = Color(0xFF6B7086),
             textMuted = Color(0xFF8E93A8),
             hairline = Color(0xFFEDEFF5),
+            insetDivider = Color(0xFFF0F2F7),
+            subtleTagBg = Color(0xFFF2F4F8),
             trackGray = Color(0xFFF1F3F8),
+            glassBarBg = Color(0xFFFFFFFF).copy(alpha = 0.86f),
+            glassBarBorder = Color(0xFFE4E7F1).copy(alpha = 0.92f),
+            glassActivePillBg = Color(0xFFEBECEF).copy(alpha = 0.88f),
+            glassTabIconInactive = Color(0xFFD2D5E0),
             securityCardBg = Color(0xFFEAF9F2),
             securityCardAccent = Color(0xFF138A5E),
             securityTileBg = Color.White.copy(alpha = 0.82f),

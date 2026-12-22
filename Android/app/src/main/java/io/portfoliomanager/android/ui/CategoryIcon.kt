@@ -205,43 +205,148 @@ fun CategoryIcon(
     }
 }
 
-/** 账户圆形图标：微信/支付宝按名称优先，其余按账户类型着色。 */
+/** 账户极简图标：去厚重底框，微信/支付宝按名称优先，其余按账户类型与自定义配色渲染轻盈徽标。 */
 @Composable
-fun AccountIcon(account: Account, modifier: Modifier = Modifier, size: Dp = 40.dp) {
+fun AccountIcon(account: Account, modifier: Modifier = Modifier, size: Dp = 32.dp) {
     val name = account.name
     val glyph = resolveAccountGlyph(name, account.type)
     val accent = when {
         name.contains("微信") -> WechatGreen
         name.contains("支付宝") -> AlipayBlue
         account.type == AccountType.CASH -> CashYellow
-        account.type == AccountType.DEBIT -> Color(0xFF5AA2F8)
-        account.type == AccountType.CREDIT -> Color(0xFFF65B6E)
-        account.type == AccountType.EWALLET -> Color(0xFF5AA2F8)
+        account.type == AccountType.DEBIT -> Color(0xFF3E7BFA)
+        account.type == AccountType.CREDIT -> Color(0xFFE85A68)
+        account.type == AccountType.EWALLET -> Color(0xFF3E7BFA)
         account.type == AccountType.BROKERAGE -> BrandIndigo
         else -> Color(0xFF94A3B8)
     }
-    CategoryIcon(iconKey = glyph.name, modifier = modifier, size = size, accentColor = accent, glyph = glyph)
+    val textPaint = remember {
+        Paint().apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+    }
+    Canvas(modifier = modifier.size(size)) {
+        val s = this.size.minDimension
+        val center = Offset(s / 2f, s / 2f)
+        when (glyph) {
+            CategoryGlyph.WECHAT -> {
+                // 无厚重外框，直接绘制品牌绿色聊天气泡与白色对勾
+                drawCategoryGlyph(
+                    glyph = CategoryGlyph.WECHAT,
+                    center = center,
+                    extent = s * 0.96f,
+                    color = WechatGreen,
+                    knockout = Color.White,
+                    textPaint = textPaint,
+                )
+            }
+            CategoryGlyph.ALIPAY -> {
+                drawCircle(color = AlipayBlue, radius = s * 0.45f, center = center)
+                drawCategoryGlyph(
+                    glyph = CategoryGlyph.ALIPAY,
+                    center = center,
+                    extent = s * 0.62f,
+                    color = Color.White,
+                    knockout = AlipayBlue,
+                    textPaint = textPaint,
+                )
+            }
+            else -> {
+                // 轻量化极简圆环/淡底徽标，去除厚重纯色大块底框
+                drawCircle(color = accent.copy(alpha = 0.12f), radius = s * 0.46f, center = center)
+                drawCategoryGlyph(
+                    glyph = glyph,
+                    center = center,
+                    extent = s * 0.62f,
+                    color = accent,
+                    knockout = Color.White,
+                    textPaint = textPaint,
+                )
+            }
+        }
+    }
 }
 
-/** 证券持仓圆角方图标：按市场着色 + 白色上升折线。 */
+/** 证券持仓轻量化图标：按市场着色的淡底圆形 + 上升折线，与账户行视觉密度保持一致。 */
 @Composable
-fun HoldingIcon(market: AssetMarket?, modifier: Modifier = Modifier, size: Dp = 40.dp) {
+fun HoldingIcon(market: AssetMarket?, modifier: Modifier = Modifier, size: Dp = 32.dp) {
     val accent = when (market) {
         AssetMarket.US -> BrandIndigo
-        AssetMarket.HK -> Color(0xFF5AA2F8)
+        AssetMarket.HK -> Color(0xFF3E7BFA)
         AssetMarket.CN -> ExpenseCoral
-        AssetMarket.JP -> Color(0xFFB688E8)
+        AssetMarket.JP -> Color(0xFF9B6CE0)
         AssetMarket.SG -> IncomeGreen
         null -> Color(0xFF94A3B8)
     }
-    CategoryIcon(
-        iconKey = "holding",
-        modifier = modifier,
-        size = size,
-        accentColor = accent,
-        cornerFraction = 0.30f,
-        glyph = CategoryGlyph.TREND_UP,
-    )
+    val textPaint = remember {
+        Paint().apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+    }
+    Canvas(modifier = modifier.size(size)) {
+        val s = this.size.minDimension
+        val center = Offset(s / 2f, s / 2f)
+        drawCircle(color = accent.copy(alpha = 0.12f), radius = s * 0.46f, center = center)
+        drawCategoryGlyph(
+            glyph = CategoryGlyph.TREND_UP,
+            center = center,
+            extent = s * 0.62f,
+            color = accent,
+            knockout = Color.White,
+            textPaint = textPaint,
+        )
+    }
+}
+
+/** 净资产卡片右上角极简趋势折线图标（匹配 iOS 现代金融风）。 */
+@Composable
+fun TrendLineGlyph(tint: Color, modifier: Modifier = Modifier, size: Dp = 18.dp) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = s * 0.095f
+        // L 形坐标轴
+        val axis = Path().apply {
+            moveTo(s * 0.14f, s * 0.18f)
+            lineTo(s * 0.14f, s * 0.82f)
+            lineTo(s * 0.86f, s * 0.82f)
+        }
+        drawPath(axis, color = tint, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        // 上升折线
+        val line = Path().apply {
+            moveTo(s * 0.28f, s * 0.64f)
+            lineTo(s * 0.46f, s * 0.44f)
+            lineTo(s * 0.60f, s * 0.54f)
+            lineTo(s * 0.82f, s * 0.28f)
+        }
+        drawPath(line, color = tint, style = Stroke(sw * 1.05f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+/** 轻量环形刷新箭头图标。 */
+@Composable
+fun RefreshGlyph(tint: Color, modifier: Modifier = Modifier, size: Dp = 15.dp) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = s * 0.11f
+        val pad = s * 0.16f
+        drawArc(
+            color = tint,
+            startAngle = -50f,
+            sweepAngle = 290f,
+            useCenter = false,
+            topLeft = Offset(pad, pad),
+            size = Size(s - pad * 2f, s - pad * 2f),
+            style = Stroke(sw, cap = StrokeCap.Round),
+        )
+        // 右上角箭头
+        val tip = Offset(s * 0.80f, s * 0.28f)
+        drawLine(tint, tip, Offset(s * 0.62f, s * 0.24f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(tint, tip, Offset(s * 0.80f, s * 0.46f), strokeWidth = sw, cap = StrokeCap.Round)
+    }
 }
 
 @Composable

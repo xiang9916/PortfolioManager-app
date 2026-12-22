@@ -282,6 +282,43 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
     }
 
     @Synchronized
+    override fun applyMarketSync(
+        quotes: List<Quote>,
+        fxRates: List<FxRate>,
+        assetNames: Map<String, String>,
+    ): Int {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            var applied = 0
+            for (quote in quotes) {
+                upsertQuoteRow(db, quote)
+                applied++
+            }
+            for (rate in fxRates) {
+                upsertFxRateRow(db, rate)
+                applied++
+            }
+            for ((key, fetchedName) in assetNames) {
+                if (fetchedName.isBlank()) continue
+                val values = ContentValues().apply {
+                    put("name", fetchedName)
+                }
+                applied += db.update(
+                    "assets",
+                    values,
+                    "key = ? AND (name IS NULL OR TRIM(name) = '' OR name = key)",
+                    arrayOf(key),
+                )
+            }
+            db.setTransactionSuccessful()
+            return applied
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
     override fun exportBackupJson(): String {
         val db = helper.readableDatabase
         val bundle = PortfolioBackupBundle(

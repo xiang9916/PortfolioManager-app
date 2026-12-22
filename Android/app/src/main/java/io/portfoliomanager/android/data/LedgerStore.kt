@@ -22,6 +22,12 @@ interface LedgerStore {
     fun deleteSecurityHolding(assetKey: String): Int
     fun upsertQuote(quote: Quote): Long
     fun upsertFxRate(rate: FxRate): Long
+    /** 单个事务内批量写入行情、汇率，并按规则补齐资产名称；返回写入或更新的条目数。 */
+    fun applyMarketSync(
+        quotes: List<Quote>,
+        fxRates: List<FxRate>,
+        assetNames: Map<String, String> = emptyMap(),
+    ): Int
     fun exportBackupJson(): String
     fun importBackupJson(
         jsonText: String,
