@@ -57,8 +57,8 @@ android {
         applicationId = "io.portfoliomanager.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 80004
-        versionName = (project.findProperty("versionName") as String?) ?: "0.8-alpha.4"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 80005
+        versionName = (project.findProperty("versionName") as String?) ?: "0.8-alpha.5"
         buildConfigField("String", "MITNC_LICENSE_IDENTIFIER", "\"LicenseRef-MITNC-1.0\"")
     }
 
