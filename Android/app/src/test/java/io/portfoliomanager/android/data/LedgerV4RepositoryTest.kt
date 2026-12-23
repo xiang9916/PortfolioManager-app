@@ -107,8 +107,8 @@ class LedgerV4RepositoryTest {
         val helper = LedgerDatabaseHelper(context)
         val db = helper.writableDatabase
         try {
-            assertEquals(4, db.version)
-            assertEquals(4, LedgerDatabaseHelper.DB_VERSION)
+            assertEquals(5, db.version)
+            assertEquals(5, LedgerDatabaseHelper.DB_VERSION)
             assertEquals(2, db.rawQuery("PRAGMA table_info(ledger_accounts)", null).use { cursor ->
                 var count = 0
                 val names = ArrayList<String>()
@@ -377,10 +377,11 @@ class LedgerV4RepositoryTest {
                 setOf(
                     "schema_version", "exported_at", "device_name", "strategy_groups",
                     "assets", "holdings", "quotes", "fx_rates", "dividends", "dividend_fetch_meta",
+                    "daily_nav_snapshots",
                 ),
                 root.entries.keys,
             )
-            assertEquals(11L, root.lng("schema_version"))
+            assertEquals(12L, root.lng("schema_version"))
             assertNull(root.entries["ledger_extension"])
             assertNull(root.entries["quarterly_reports"])
             val exportedPreview = PortfolioBackupCodec.inspectAssetOnlyJson(exported)

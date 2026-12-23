@@ -49,7 +49,7 @@ enum AssetOnlyJSONCodec {
 
     private static let knownTables = [
         "strategy_groups", "assets", "holdings", "quotes", "fx_rates",
-        "dividends", "dividend_fetch_meta"
+        "dividends", "dividend_fetch_meta", "daily_nav_snapshots"
     ]
 
     private static func validateRoot(_ data: Data) throws -> [String: Any] {
@@ -91,6 +91,7 @@ enum AssetOnlyJSONCodec {
         let quotes: [Quote]
         let dividends: [DividendRecord]
         let dividendMetas: [DividendFetchMeta]
+        let dailyNavSnapshots: [DailyNavSnapshot]
     }
 
     static func parseStrategyGroups(_ rows: [[String: Any]]) -> [StrategyGroup] {
@@ -197,6 +198,71 @@ enum AssetOnlyJSONCodec {
         return out
     }
 
+    // MARK: - 每日净值快照 (ADR 0016)
+
+    /// 兼容旧版无此键的 payload（返回空数组）与两种 JSON 形态：
+    /// *_json 列为 JSON 字符串，或直接为嵌套数组对象；字段名兼容 camelCase / snake_case。
+    static func parseDailyNavSnapshots(_ rows: [[String: Any]]) -> [DailyNavSnapshot] {
+        var out: [DailyNavSnapshot] = []
+        for r in rows {
+            guard let date = asString(r["date"]), !date.isEmpty else { continue }
+            out.append(DailyNavSnapshot(
+                date: date,
+                investMarketValue: asDouble(r["invest_market_value"] ?? r["investMarketValue"]) ?? 0,
+                investCost: asDouble(r["invest_cost"] ?? r["investCost"]) ?? 0,
+                investUnrealizedGain: asDouble(r["invest_unrealized_gain"] ?? r["investUnrealizedGain"]) ?? 0,
+                domesticValue: asDouble(r["domestic_value"] ?? r["domesticValue"]) ?? 0,
+                overseasValue: asDouble(r["overseas_value"] ?? r["overseasValue"]) ?? 0,
+                strategies: parseDailyStrategies(
+                    r["strategy_breakdown_json"] ?? r["strategies"] ?? r["strategyBreakdown"]),
+                holdingsBaseline: parseDailyBaselines(
+                    r["holdings_baseline_json"] ?? r["holdings_baseline"] ?? r["holdingsBaseline"])))
+        }
+        return out
+    }
+
+    private static func jsonObjectRows(_ value: Any?) -> [[String: Any]] {
+        if let rows = value as? [[String: Any]] { return rows }
+        if let text = value as? String, !text.isEmpty, let data = text.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data),
+           let rows = json as? [[String: Any]] {
+            return rows
+        }
+        return []
+    }
+
+    private static func parseDailyStrategies(_ value: Any?) -> [DailyStrategySnapshot] {
+        jsonObjectRows(value).compactMap { r in
+            guard let groupId = asString(r["groupId"] ?? r["group_id"]),
+                  let groupName = asString(r["groupName"] ?? r["group_name"]) else { return nil }
+            return DailyStrategySnapshot(
+                groupId: groupId,
+                groupName: groupName,
+                marketValue: asDouble(r["marketValue"] ?? r["market_value"]) ?? 0,
+                cost: asDouble(r["cost"]) ?? 0)
+        }
+    }
+
+    private static func parseDailyBaselines(_ value: Any?) -> [DailyHoldingBaseline] {
+        jsonObjectRows(value).compactMap { r in
+            guard let assetKey = asString(r["assetKey"] ?? r["asset_key"]),
+                  let currency = asString(r["currency"]),
+                  let pool = asString(r["pool"]),
+                  let strategyGroupId = asString(r["strategyGroupId"] ?? r["strategy_group_id"]),
+                  let strategyGroupName = asString(r["strategyGroupName"] ?? r["strategy_group_name"]) else {
+                return nil
+            }
+            return DailyHoldingBaseline(
+                assetKey: assetKey,
+                quantity: asDouble(r["quantity"]) ?? 0,
+                costBasis: asDouble(r["costBasis"] ?? r["cost_basis"]) ?? 0,
+                currency: currency,
+                pool: pool,
+                strategyGroupId: strategyGroupId,
+                strategyGroupName: strategyGroupName)
+        }
+    }
+
     static func parse(_ data: Data) throws -> Parsed {
         let obj = try validateRoot(data)
         let groupRows = obj["strategy_groups"] as? [[String: Any]] ?? []
@@ -208,6 +274,8 @@ enum AssetOnlyJSONCodec {
             fxRates: parseFxRates(obj["fx_rates"] as? [[String: Any]] ?? []),
             quotes: parseQuotes(obj["quotes"] as? [[String: Any]] ?? []),
             dividends: parseDividends(obj["dividends"] as? [[String: Any]] ?? []),
-            dividendMetas: parseDividendMetas(obj["dividend_fetch_meta"] as? [[String: Any]] ?? []))
+            dividendMetas: parseDividendMetas(obj["dividend_fetch_meta"] as? [[String: Any]] ?? []),
+            dailyNavSnapshots: parseDailyNavSnapshots(
+                obj["daily_nav_snapshots"] as? [[String: Any]] ?? []))
     }
 }

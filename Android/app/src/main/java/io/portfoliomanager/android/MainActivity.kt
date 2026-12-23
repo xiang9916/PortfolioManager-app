@@ -36,6 +36,8 @@ import io.portfoliomanager.android.data.ImportFileKind
 import io.portfoliomanager.android.data.IncomingImportFile
 import io.portfoliomanager.android.data.LedgerRepository
 import io.portfoliomanager.android.data.StoragePermissionHelper
+import io.portfoliomanager.android.data.UpdateCache
+import io.portfoliomanager.android.data.UpdateChecker
 import io.portfoliomanager.android.data.XlsxImportReport
 import io.portfoliomanager.android.data.detectImportKind
 import io.portfoliomanager.android.data.extractIncomingUri
@@ -79,7 +81,11 @@ class MainActivity : ComponentActivity() {
                 android.graphics.Color.TRANSPARENT,
             ),
         )
-        val vm = MainViewModel(LedgerRepository(applicationContext))
+        val vm = MainViewModel(
+            repository = LedgerRepository(applicationContext),
+            updateChecker = UpdateChecker(),
+            updateCache = UpdateCache(applicationContext),
+        )
         viewModel = vm
         setContent {
             val isDark = isSystemInDarkTheme()

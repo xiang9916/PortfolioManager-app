@@ -1,7 +1,7 @@
 import XCTest
 @testable import PortfolioCore
 
-/// Schema v11 备份 + 资产专用同步（ADR 0015）测试。所有标的/数字均为虚构 fixture。
+/// Schema v12 备份 + 资产专用同步（ADR 0015 / 0016）测试。所有标的/数字均为虚构 fixture。
 final class AssetSyncTests: XCTestCase {
     private var tmpDir: URL!
 
@@ -60,13 +60,13 @@ final class AssetSyncTests: XCTestCase {
         try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    func testExportJSONIsV11WithStrategyGroupsAndAssetGroupColumn() throws {
+    func testExportJSONIsV12WithStrategyGroupsAndDailyNavSnapshots() throws {
         let src = try makeDB("export-full.db")
         try populateSource(src)
         let url = tmpDir.appendingPathComponent("full.json")
         try BackupManager(db: src, backupDir: tmpDir).exportJSON(to: url)
         let root = try rootObject(try Data(contentsOf: url))
-        XCTAssertEqual(root["schema_version"] as? Int, 11)
+        XCTAssertEqual(root["schema_version"] as? Int, 12)
         let groupRows = try XCTUnwrap(root["strategy_groups"] as? [[String: Any]])
         XCTAssertEqual(Set(groupRows.compactMap { $0["id"] as? String }), ["growth", "default"])
         let assetRows = try XCTUnwrap(root["assets"] as? [[String: Any]])
@@ -125,9 +125,10 @@ final class AssetSyncTests: XCTestCase {
         let root = try rootObject(data)
         XCTAssertEqual(Set(root.keys), [
             "schema_version", "exported_at", "device_name", "strategy_groups",
-            "assets", "holdings", "quotes", "fx_rates", "dividends", "dividend_fetch_meta"
+            "assets", "holdings", "quotes", "fx_rates", "dividends", "dividend_fetch_meta",
+            "daily_nav_snapshots"
         ])
-        XCTAssertEqual(root["schema_version"] as? Int, 11)
+        XCTAssertEqual(root["schema_version"] as? Int, 12)
         XCTAssertFalse(try XCTUnwrap(root["exported_at"] as? String).isEmpty)
         XCTAssertFalse(try XCTUnwrap(root["device_name"] as? String).isEmpty)
         let assetRows = try XCTUnwrap(root["assets"] as? [[String: Any]])
@@ -231,7 +232,7 @@ final class AssetSyncTests: XCTestCase {
         XCTAssertThrowsError(try bm.inspectAssetOnlyJSON(Data("not-json".utf8)))
         XCTAssertThrowsError(try bm.inspectAssetOnlyJSON(Data("{}".utf8)))
         XCTAssertThrowsError(try bm.inspectAssetOnlyJSON(
-            Data("{\"schema_version\":11,\"assets\":\"nope\"}".utf8)))
+            Data("{\"schema_version\":12,\"assets\":\"nope\"}".utf8)))
         XCTAssertThrowsError(try bm.importAssetOnlyJSON(Data("not-json".utf8), autoBackup: false))
     }
 }

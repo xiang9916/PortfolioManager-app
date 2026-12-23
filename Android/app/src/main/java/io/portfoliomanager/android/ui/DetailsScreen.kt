@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -86,6 +87,7 @@ import io.portfoliomanager.android.domain.CategoryBreakdown
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.ui.theme.ChartPalette
+import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LocalLedgerSpacing
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import io.portfoliomanager.android.ui.theme.parseHexColor
@@ -125,50 +127,66 @@ fun DetailsScreen(
                 LedgerTopBar(
                     left = {
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { showCurrencyPicker = true }
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text("日常账本", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = theme.primary)
-                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "切换展示币种", tint = theme.primary, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "明细",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.inkPrimary,
+                            )
+                            CurrencyBadgePill(
+                                currencyCode = state.displayCurrency,
+                                onClick = { showCurrencyPicker = true },
+                            )
                         }
                     },
                     center = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { onShiftMonth(-1L) }, modifier = Modifier.size(spacing.minTouchTarget)) {
-                                Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上个月", tint = theme.textSecondary, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上个月", tint = theme.textSecondary, modifier = Modifier.size(20.dp))
                             }
                             Text(
                                 text = monthTitle(state.selectedYearMonth),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = theme.inkPrimary,
-                                modifier = Modifier.padding(horizontal = 4.dp),
+                                modifier = Modifier.padding(horizontal = 2.dp),
                             )
                             IconButton(onClick = { onShiftMonth(1L) }, modifier = Modifier.size(spacing.minTouchTarget)) {
-                                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下个月", tint = theme.textSecondary, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下个月", tint = theme.textSecondary, modifier = Modifier.size(20.dp))
                             }
                         }
                     },
                     right = {
-                        CircleIconButton(
-                            onClick = {
-                                if (state.detailsSubTab == DetailsSubTab.RECORDS) {
+                        if (state.detailsSubTab == DetailsSubTab.RECORDS) {
+                            CircleIconButton(
+                                onClick = {
                                     val next = !(calendarVisible && searchVisible)
                                     calendarVisible = next
                                     searchVisible = next
-                                } else {
-                                    calendarVisible = !calendarVisible
-                                    searchVisible = !searchVisible
-                                }
-                            },
-                            size = spacing.minTouchTarget,
-                        ) {
-                            Icon(Icons.Filled.DateRange, contentDescription = "日历与搜索栏开关", tint = theme.primary, modifier = Modifier.size(19.dp))
+                                },
+                                size = spacing.minTouchTarget,
+                                containerColor = if (calendarVisible) theme.barBg else theme.subtleTagBg,
+                            ) {
+                                Icon(
+                                    Icons.Filled.DateRange,
+                                    contentDescription = "日历与搜索栏开关",
+                                    tint = if (calendarVisible) theme.primary else theme.textMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     },
+                )
+                // 顶部分段控制器 [ 记录 | 报表 ]：彻底释放底部视口，不再与悬浮底栏叠罗汉
+                LedgerSegmentedControl(
+                    options = listOf(DetailsSubTab.RECORDS, DetailsSubTab.CHARTS),
+                    selected = state.detailsSubTab,
+                    labelOf = { tab -> if (tab == DetailsSubTab.RECORDS) "收支记录" else "趋势报表" },
+                    onSelect = onSetSubTab,
+                    modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 4.dp),
                 )
             }
             when (state.detailsSubTab) {
@@ -186,23 +204,6 @@ fun DetailsScreen(
                     listState = chartsListState,
                     onEditTransaction = onEditTransaction,
                 )
-            }
-        }
-
-        // 底部悬浮分段胶囊 [ 记录 | 报表 ]：定位于悬浮毛玻璃底栏正上方，避免重叠
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 82.dp),
-            shape = RoundedCornerShape(50),
-            color = theme.glassBarBg,
-            border = BorderStroke(1.dp, theme.glassBarBorder),
-            shadowElevation = 6.dp,
-        ) {
-            Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                FloatingSegment("记录", state.detailsSubTab == DetailsSubTab.RECORDS) { onSetSubTab(DetailsSubTab.RECORDS) }
-                FloatingSegment("报表", state.detailsSubTab == DetailsSubTab.CHARTS) { onSetSubTab(DetailsSubTab.CHARTS) }
             }
         }
     }
@@ -273,7 +274,7 @@ private fun RecordsView(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-        contentPadding = PaddingValues(start = spacing.screenHorizontal, end = spacing.screenHorizontal, top = 6.dp, bottom = 152.dp),
+        contentPadding = PaddingValues(start = spacing.screenHorizontal, end = spacing.screenHorizontal, top = 6.dp, bottom = LedgerDimens.ScrollBottomClearance),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.missingFxCurrencies.isNotEmpty()) {
@@ -468,13 +469,27 @@ private fun CalendarCard(
                         val selected = date == state.selectedCalendarDate
                         val daySummary = state.calendarDayMap[date]
                         val today = date == state.todayDate
+                        val hasFlow = (daySummary?.incomeCny ?: 0.0) > 0.0 || (daySummary?.expenseCny ?: 0.0) > 0.0
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .heightIn(min = 60.dp)
+                                .heightIn(min = 54.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) theme.accent else theme.trackGray.copy(alpha = 0.55f))
+                                .background(
+                                    when {
+                                        selected -> theme.primary.copy(alpha = if (theme.isDark) 0.24f else 0.12f)
+                                        hasFlow -> theme.trackGray.copy(alpha = if (theme.isDark) 0.30f else 0.38f)
+                                        else -> Color.Transparent
+                                    },
+                                )
+                                .then(
+                                    when {
+                                        selected -> Modifier.border(1.dp, theme.primary, RoundedCornerShape(10.dp))
+                                        today -> Modifier.border(1.dp, theme.primary.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
+                                        else -> Modifier
+                                    },
+                                )
                                 .clickable { onSelectDate(if (selected) null else date) },
                         ) {
                             Column(
@@ -489,16 +504,17 @@ private fun CalendarCard(
                                     overflow = TextOverflow.Ellipsis,
                                     fontWeight = if (selected || today) FontWeight.Bold else FontWeight.Medium,
                                     color = when {
-                                        selected -> theme.accentInk
+                                        selected -> theme.primary
                                         today -> theme.primary
-                                        else -> theme.inkPrimary.copy(alpha = 0.78f)
+                                        hasFlow -> theme.inkPrimary
+                                        else -> theme.textMuted
                                     },
                                 )
                                 val income = daySummary?.incomeCny ?: 0.0
                                 val expense = daySummary?.expenseCny ?: 0.0
                                 if (income > 0.0) {
                                     Text(
-                                        text = "收${formatCompactMoney(income, "CNY")}",
+                                        text = "+${formatCompactMoney(income, "CNY").removePrefix("¥")}",
                                         fontSize = 9.sp,
                                         lineHeight = 11.sp,
                                         color = theme.income,
@@ -510,7 +526,7 @@ private fun CalendarCard(
                                 }
                                 if (expense > 0.0) {
                                     Text(
-                                        text = "支${formatCompactMoney(expense, "CNY")}",
+                                        text = "-${formatCompactMoney(expense, "CNY").removePrefix("¥")}",
                                         fontSize = 9.sp,
                                         lineHeight = 11.sp,
                                         color = theme.expense,
@@ -520,16 +536,6 @@ private fun CalendarCard(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 1.dp),
                                     )
                                 }
-                            }
-                            if (selected) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(4.dp)
-                                        .size(5.dp)
-                                        .clip(CircleShape)
-                                        .background(theme.primary),
-                                )
                             }
                         }
                     }
@@ -753,7 +759,7 @@ private fun ChartsView(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-        contentPadding = PaddingValues(start = spacing.screenHorizontal, end = spacing.screenHorizontal, top = 6.dp, bottom = 152.dp),
+        contentPadding = PaddingValues(start = spacing.screenHorizontal, end = spacing.screenHorizontal, top = 6.dp, bottom = LedgerDimens.ScrollBottomClearance),
         verticalArrangement = Arrangement.spacedBy(spacing.sectionGap),
     ) {
         item(key = "trend-card") {
@@ -898,6 +904,16 @@ private fun ChartsView(
                             modifier = Modifier.padding(bottom = 4.dp),
                         )
                     }
+                    val donutCenterTitle = if (activeSliceIdx != null) {
+                        breakdown[activeSliceIdx].name
+                    } else {
+                        if (categoryExpense) "本月支出" else "本月收入"
+                    }
+                    val donutCenterValue = if (activeSliceIdx != null) {
+                        formatTrimMoney(convertedBreakdownAmounts[activeSliceIdx], displayCurrency)
+                    } else {
+                        formatTrimMoney(convertedBreakdownAmounts.sum(), displayCurrency)
+                    }
                     DonutChart(
                         breakdown = breakdown,
                         convertedAmounts = convertedBreakdownAmounts,
@@ -918,6 +934,9 @@ private fun ChartsView(
                         displayCurrency = displayCurrency,
                         showPercent = showPercent,
                         labelColor = theme.inkPrimary,
+                        centerTitle = donutCenterTitle,
+                        centerValue = donutCenterValue,
+                        mutedLabelColor = theme.textMuted,
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -1556,6 +1575,9 @@ private fun DonutChart(
     displayCurrency: String,
     showPercent: Boolean,
     labelColor: Color,
+    centerTitle: String = "",
+    centerValue: String = "",
+    mutedLabelColor: Color = labelColor.copy(alpha = 0.6f),
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(230.dp)) {
@@ -1632,6 +1654,35 @@ private fun DonutChart(
                 g.labelPaint.color = label.colorArgb
                 native.drawText(label.text, label.x, label.baselineY, g.labelPaint)
                 index++
+            }
+        }
+        // 环形中心动态核心读数：未选中展示本月总额，选中展示当前分类与金额
+        if (centerTitle.isNotBlank() || centerValue.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(72.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = centerTitle,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    color = mutedLabelColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = centerValue,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = labelColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                )
             }
         }
     }

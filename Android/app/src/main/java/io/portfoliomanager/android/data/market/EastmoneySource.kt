@@ -7,6 +7,7 @@ import io.portfoliomanager.android.data.dbl
 import io.portfoliomanager.android.data.lng
 import io.portfoliomanager.android.data.obj
 import io.portfoliomanager.android.domain.AssetTicker
+import io.portfoliomanager.android.domain.PricePoint
 import io.portfoliomanager.android.domain.Quote
 import java.time.DateTimeException
 import java.time.Instant
@@ -34,10 +35,17 @@ class EastmoneySource(
     }
 
     fun fetchQuote(symbol: String): Pair<Quote, String?> {
+        val fetched = fetchQuoteWithHistory(symbol)
+        return fetched.quote to fetched.name
+    }
+
+    fun fetchQuoteWithHistory(symbol: String): MarketQuoteFetch {
         val code = normalizeCode(symbol)
         val text = fetchRaw(code)
         val name = extractName(text)
-        val nav = parseLatestNav(text)
+        val unitRows = parseNetWorthRows(text)
+        val cumulativeRows = parseAcWorthRows(text)
+        val nav = (unitRows.lastOrNull() ?: cumulativeRows.lastOrNull())
             ?: throw IllegalStateException("天天基金未能解析有效净值：$code")
         val quote = Quote(
             symbol = code,
@@ -46,7 +54,19 @@ class EastmoneySource(
             date = nav.date,
             source = SOURCE,
         )
-        return quote to name
+        val unitByDate = HashMap<String, Double>()
+        for (row in unitRows) unitByDate[row.date] = row.value
+        val closeRows = cumulativeRows.ifEmpty { unitRows }
+        val prices = closeRows.map { row ->
+            PricePoint(
+                assetKey = code,
+                date = row.date,
+                close = row.value,
+                rawClose = unitByDate[row.date],
+                currency = CURRENCY,
+            )
+        }
+        return MarketQuoteFetch(quote = quote, name = name, prices = prices)
     }
 
     private fun normalizeCode(rawCode: String): String =
@@ -70,27 +90,27 @@ class EastmoneySource(
     }
 
     private fun parseLatestNav(text: String): NavPoint? =
-        parseNetWorthTrend(text) ?: parseAcWorthTrend(text)
+        parseNetWorthRows(text).lastOrNull() ?: parseAcWorthRows(text).lastOrNull()
 
-    private fun parseNetWorthTrend(text: String): NavPoint? {
-        val arrayText = extractJSArray(text, "Data_netWorthTrend") ?: return null
-        val parsed = parseArray(arrayText) ?: return null
-        var latest: NavPoint? = null
+    private fun parseNetWorthRows(text: String): List<NavPoint> {
+        val arrayText = extractJSArray(text, "Data_netWorthTrend") ?: return emptyList()
+        val parsed = parseArray(arrayText) ?: return emptyList()
+        val rows = ArrayList<NavPoint>()
         for (item in parsed.items) {
             val point = item.obj() ?: continue
             val value = point.dbl("y") ?: continue
             if (!value.isFinite() || value <= 0.0) continue
             val milliseconds = point.lng("x") ?: continue
             val date = shanghaiDate(milliseconds) ?: continue
-            latest = NavPoint(value, date)
+            rows += NavPoint(value, date)
         }
-        return latest
+        return rows
     }
 
-    private fun parseAcWorthTrend(text: String): NavPoint? {
-        val arrayText = extractJSArray(text, "Data_ACWorthTrend") ?: return null
-        val parsed = parseArray(arrayText) ?: return null
-        var latest: NavPoint? = null
+    private fun parseAcWorthRows(text: String): List<NavPoint> {
+        val arrayText = extractJSArray(text, "Data_ACWorthTrend") ?: return emptyList()
+        val parsed = parseArray(arrayText) ?: return emptyList()
+        val rows = ArrayList<NavPoint>()
         for (item in parsed.items) {
             val pair = item.arr() ?: continue
             if (pair.items.size < 2) continue
@@ -98,9 +118,9 @@ class EastmoneySource(
             if (!value.isFinite() || value <= 0.0) continue
             val milliseconds = pair.items[0].lng() ?: continue
             val date = shanghaiDate(milliseconds) ?: continue
-            latest = NavPoint(value, date)
+            rows += NavPoint(value, date)
         }
-        return latest
+        return rows
     }
 
     private fun parseArray(arrayText: String): JsonArray? =

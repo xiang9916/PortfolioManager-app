@@ -2,6 +2,7 @@
 
 package io.portfoliomanager.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -276,21 +277,41 @@ fun CalculatorEntrySheet(
                         Icon(Icons.Filled.Close, contentDescription = "关闭", tint = theme.inkPrimary)
                     }
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Row(
+                        Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable(enabled = txType != TxType.TRANSFER) { showCategoryPicker = true }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clickable(enabled = txType != TxType.TRANSFER) { showCategoryPicker = true },
+                            shape = RoundedCornerShape(50),
+                            color = theme.surface,
+                            border = BorderStroke(1.dp, theme.hairline),
+                            shadowElevation = 0.dp,
                         ) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = theme.inkPrimary,
-                            )
-                            if (txType != TxType.TRANSFER) {
-                                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "切换分类", tint = theme.textMuted, modifier = Modifier.size(18.dp))
+                            Row(
+                                modifier = Modifier.padding(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (category != null && txType != TxType.TRANSFER) {
+                                    CategoryIcon(
+                                        iconKey = category.iconKey,
+                                        categoryName = category.name,
+                                        accentColor = accent,
+                                        size = 24.dp,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                } else {
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.inkPrimary,
+                                    maxLines = 1,
+                                )
+                                if (txType != TxType.TRANSFER) {
+                                    Spacer(Modifier.width(2.dp))
+                                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "切换分类", tint = theme.textMuted, modifier = Modifier.size(17.dp))
+                                }
                             }
                         }
                     }
@@ -739,6 +760,8 @@ private fun NumberKey(label: String, modifier: Modifier = Modifier, onClick: () 
         shape = RoundedCornerShape(14.dp),
         color = theme.surface,
         contentColor = theme.inkPrimary,
+        border = BorderStroke(1.dp, theme.hairline.copy(alpha = 0.85f)),
+        shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(text = label, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = theme.inkPrimary)
@@ -754,6 +777,8 @@ private fun CalcFunctionKey(modifier: Modifier = Modifier, onClick: () -> Unit, 
         shape = RoundedCornerShape(14.dp),
         color = theme.keyBg,
         contentColor = theme.primary,
+        border = BorderStroke(1.dp, theme.hairline.copy(alpha = 0.65f)),
+        shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) { content() }
     }
@@ -773,6 +798,8 @@ private fun DualOperatorKey(
         shape = RoundedCornerShape(14.dp),
         color = theme.keyBg,
         contentColor = theme.primary,
+        border = BorderStroke(1.dp, theme.hairline.copy(alpha = 0.65f)),
+        shadowElevation = 0.dp,
     ) {
         Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             Box(

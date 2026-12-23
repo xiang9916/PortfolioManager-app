@@ -49,6 +49,7 @@ public struct AssetOverviewView: View {
                 if !store.performancePoints.isEmpty {
                     performanceSection()
                 }
+                DailyNavHistorySection(store: store)
             }
             .padding()
         }

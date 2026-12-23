@@ -9,6 +9,7 @@ import io.portfoliomanager.android.data.obj
 import io.portfoliomanager.android.data.str
 import io.portfoliomanager.android.domain.AssetTicker
 import io.portfoliomanager.android.domain.FxRate
+import io.portfoliomanager.android.domain.PricePoint
 import io.portfoliomanager.android.domain.Quote
 import java.net.URLEncoder
 import java.time.DateTimeException
@@ -37,6 +38,11 @@ class YahooFinanceSource(
     }
 
     fun fetchQuote(symbol: String, fallbackCurrency: String? = null): Pair<Quote, String?> {
+        val fetched = fetchQuoteWithHistory(symbol, fallbackCurrency)
+        return fetched.quote to fetched.name
+    }
+
+    fun fetchQuoteWithHistory(symbol: String, fallbackCurrency: String? = null): MarketQuoteFetch {
         val canonical = AssetTicker.canonical(symbol)
         require(canonical.isNotEmpty()) { "Yahoo 行情代码不能为空" }
         val chart = fetchChart(canonical, fallbackCurrency)
@@ -47,7 +53,7 @@ class YahooFinanceSource(
             date = chart.date,
             source = SOURCE,
         )
-        return quote to chart.name
+        return MarketQuoteFetch(quote = quote, name = chart.name, prices = chart.prices)
     }
 
     fun fetchFxRate(currency: String): FxRate {
@@ -113,6 +119,7 @@ class YahooFinanceSource(
             currency = currency,
             price = priceAndDate.first,
             date = priceAndDate.second,
+            prices = historyPoints(symbol, currency, timestamps, adjclose, close),
         )
     }
 
@@ -143,11 +150,37 @@ class YahooFinanceSource(
         return null
     }
 
+    /** 历史序列 → PricePoint：close 优先 adjclose（总回报口径），rawClose 为未复权收盘价。 */
+    private fun historyPoints(
+        symbol: String,
+        currency: String,
+        timestamps: List<JsonValue>,
+        adjclose: List<JsonValue>,
+        close: List<JsonValue>,
+    ): List<PricePoint> {
+        val out = ArrayList<PricePoint>(timestamps.size)
+        for (index in timestamps.indices) {
+            val raw = close.getOrNull(index)?.dbl()?.takeIf { it.isFinite() && it > 0.0 }
+            val adjusted = adjclose.getOrNull(index)?.dbl()?.takeIf { it.isFinite() && it > 0.0 }
+            val selected = adjusted ?: raw ?: continue
+            val seconds = timestamps[index].lng() ?: continue
+            out += PricePoint(
+                assetKey = symbol,
+                date = utcDateFromSeconds(seconds),
+                close = selected,
+                rawClose = raw,
+                currency = currency,
+            )
+        }
+        return out
+    }
+
     private data class ChartSnapshot(
         val name: String?,
         val currency: String,
         val price: Double,
         val date: String,
+        val prices: List<PricePoint> = emptyList(),
     )
 
     private companion object {

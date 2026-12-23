@@ -3,6 +3,7 @@ package io.portfoliomanager.android.data.market
 import io.portfoliomanager.android.domain.Asset
 import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
+import io.portfoliomanager.android.domain.PricePoint
 import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.Quote
 import org.junit.Assert.assertEquals
@@ -514,6 +515,69 @@ class MarketDataSourcesTest {
                 source = "eastmoney",
             ),
             service.lookupAsset(" 999001.sz "),
+        )
+    }
+
+    @Test
+    fun marketRefreshParsesYahooMultiDayHistoryAndAddsLatestQuoteDate() {
+        val t1 = Instant.parse("2024-01-02T21:00:00Z").epochSecond
+        val t2 = Instant.parse("2024-01-03T21:00:00Z").epochSecond
+        val regularTime = Instant.parse("2024-01-04T21:00:00Z").epochSecond
+        val service = MarketDataSyncService(
+            fetcher = HttpTextFetcher { url, _ ->
+                assertTrue(url.contains("/chart/TESTUS?"))
+                HttpResponse(
+                    200,
+                    yahooBody(
+                        currency = "USD",
+                        regularPrice = 12.5,
+                        regularTime = regularTime,
+                        timestamps = listOf(t1, t2),
+                        adjclose = listOf(11.0, 12.0),
+                        close = listOf(10.0, 11.5),
+                    ),
+                )
+            },
+            nowEpochSeconds = { fixedNow },
+            utcToday = { fixedToday },
+        )
+
+        val fetched = service.fetchMarketQuote("CUSTOM_KEY", " testus ", "USD")
+
+        assertEquals("CUSTOM_KEY", fetched.quote.symbol)
+        assertEquals(12.5, fetched.quote.price, 0.0)
+        assertEquals("2024-01-04", fetched.quote.date)
+        assertEquals(
+            listOf(
+                PricePoint("CUSTOM_KEY", "2024-01-02", 11.0, 10.0, "USD"),
+                PricePoint("CUSTOM_KEY", "2024-01-03", 12.0, 11.5, "USD"),
+                PricePoint("CUSTOM_KEY", "2024-01-04", 12.5, 12.5, "USD"),
+            ),
+            fetched.prices,
+        )
+    }
+
+    @Test
+    fun eastmoneyHistoryUsesCumulativeCloseAndUnitNavRawClose() {
+        val unit1 = Instant.parse("2024-01-01T16:00:00Z").toEpochMilli()
+        val unit2 = Instant.parse("2024-01-02T16:00:00Z").toEpochMilli()
+        val body = eastmoneyJs(
+            name = "虚构历史基金",
+            net = """[{"x": $unit1, "y": 2.0}, {"x": $unit2, "y": 2.1}]""",
+            ac = "[[$unit1, 3.0], [$unit2, 3.2]]",
+        )
+        val source = EastmoneySource(HttpTextFetcher { _, _ -> HttpResponse(200, body) })
+
+        val fetched = source.fetchQuoteWithHistory("999001")
+
+        assertEquals("虚构历史基金", fetched.name)
+        assertEquals(Quote("999001", 2.1, "CNY", "2024-01-03", "eastmoney"), fetched.quote)
+        assertEquals(
+            listOf(
+                PricePoint("999001", "2024-01-02", 3.0, 2.0, "CNY"),
+                PricePoint("999001", "2024-01-03", 3.2, 2.1, "CNY"),
+            ),
+            fetched.prices,
         )
     }
 

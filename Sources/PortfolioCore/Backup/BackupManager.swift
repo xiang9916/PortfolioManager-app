@@ -59,6 +59,7 @@ public final class BackupManager {
         out["assets"] = try queryRows("SELECT key, name, ticker, market, asset_class, pool, currency, source, fee_rate, sort_order, strategy_group_id FROM assets ORDER BY key")
         out["holdings"] = try queryRows("SELECT asset_key, quantity, cost_basis, currency, as_of_date FROM holdings ORDER BY asset_key")
         out["snapshots"] = try queryRows("SELECT date, total_value, domestic_value, overseas_value FROM snapshots ORDER BY date")
+        out["daily_nav_snapshots"] = try queryRows("SELECT date, invest_market_value, invest_cost, invest_unrealized_gain, domestic_value, overseas_value, strategy_breakdown_json, holdings_baseline_json FROM daily_nav_snapshots ORDER BY date ASC")
         out["income_periods"] = try queryRows("SELECT id, period, period_end, dividends, realized_pnl, source FROM income_periods ORDER BY period_end")
         out["quarterly_reports"] = try queryRows("SELECT id, period_end, market_value, total_cost, interest_domestic, interest_overseas, dividend_domestic, dividend_overseas, capital_gain_domestic, capital_gain_overseas, taxes, source FROM quarterly_reports ORDER BY period_end")
         out["fx_rates"] = try queryRows("SELECT currency, rate_to_cny, as_of_date, source FROM fx_rates ORDER BY currency")
@@ -83,6 +84,7 @@ public final class BackupManager {
         out["fx_rates"] = try queryRows("SELECT currency, rate_to_cny, as_of_date, source FROM fx_rates ORDER BY currency")
         out["dividends"] = try queryRows("SELECT asset_key, ex_date, amount, currency, source FROM dividends ORDER BY asset_key, ex_date")
         out["dividend_fetch_meta"] = try queryRows("SELECT asset_key, status, source, fetched_at FROM dividend_fetch_meta ORDER BY asset_key")
+        out["daily_nav_snapshots"] = try queryRows("SELECT date, invest_market_value, invest_cost, invest_unrealized_gain, domestic_value, overseas_value, strategy_breakdown_json, holdings_baseline_json FROM daily_nav_snapshots ORDER BY date ASC")
         return out
     }
 
@@ -97,7 +99,7 @@ public final class BackupManager {
         try AssetOnlyJSONCodec.preview(data)
     }
 
-    /// 仅全量覆盖 7 张投资资产表；财务分析 / 快照保持不动。autoBackup 时先留存本地快照。
+    /// 仅全量覆盖双端共有的投资资产表（含每日净值快照）；财务分析 / 旧快照保持不动。autoBackup 时先留存本地快照。
     public func importAssetOnlyJSON(_ data: Data, autoBackup: Bool = true) throws -> AssetSyncSummary {
         let parsed = try AssetOnlyJSONCodec.parse(data)
         var backupPath: String?
@@ -112,7 +114,8 @@ public final class BackupManager {
             fxRates: parsed.fxRates,
             quotes: parsed.quotes,
             dividends: parsed.dividends,
-            dividendMetas: parsed.dividendMetas)
+            dividendMetas: parsed.dividendMetas,
+            dailyNavSnapshots: parsed.dailyNavSnapshots)
         let groupCount = (try? db.fetchStrategyGroups().count) ?? parsed.strategyGroups.count
         return AssetSyncSummary(
             assetCount: parsed.assets.count,
@@ -202,6 +205,11 @@ public final class BackupManager {
                                                domesticValue: asDouble(r["domestic_value"]) ?? 0,
                                                overseasValue: asDouble(r["overseas_value"]) ?? 0))
             }
+        }
+
+        if let rows = obj["daily_nav_snapshots"] as? [[String: Any]] {
+            let snapshots = AssetOnlyJSONCodec.parseDailyNavSnapshots(rows)
+            if !snapshots.isEmpty { try db.upsertDailyNavSnapshots(snapshots) }
         }
 
         if let rows = obj["income_periods"] as? [[String: Any]] {

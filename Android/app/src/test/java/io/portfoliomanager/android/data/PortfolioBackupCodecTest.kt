@@ -146,7 +146,7 @@ class PortfolioBackupCodecTest {
         val encoded = PortfolioBackupCodec.encode(original)
         val decoded = PortfolioBackupCodec.decode(encoded)
         assertEquals(original, decoded)
-        assertEquals(11, decoded.schemaVersion)
+        assertEquals(12, decoded.schemaVersion)
         assertEquals(2, decoded.accountsSize())
         assertEquals(2, decoded.categoriesSize())
         assertEquals(2, decoded.transactionsSize())
@@ -172,10 +172,11 @@ class PortfolioBackupCodecTest {
             setOf(
                 "schema_version", "strategy_groups", "assets", "holdings", "snapshots", "income_periods",
                 "quarterly_reports", "fx_rates", "quotes", "dividends", "dividend_fetch_meta",
+                "daily_nav_snapshots",
             ),
             root.entries.keys,
         )
-        assertEquals(11L, root.lng("schema_version"))
+        assertEquals(12L, root.lng("schema_version"))
         assertNull(root.entries["ledger_extension"])
         assertEquals(
             setOf("key", "name", "ticker", "market", "asset_class", "pool", "currency", "source", "fee_rate", "sort_order", "strategy_group_id"),

@@ -683,3 +683,163 @@ fun DangerActionButton(text: String, onClick: () -> Unit, modifier: Modifier = M
         leadingIcon = Icons.Filled.Delete,
     )
 }
+
+/** 现代 iOS 风格分段控制器：浅灰轨道 + 浮起高亮选中块，适用于双态/三态视图切换。 */
+@Composable
+fun <T> LedgerSegmentedControl(
+    options: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val theme = LocalLedgerTheme.current
+    val trackColor = if (theme.isDark) theme.surfaceElevated else theme.trackGray
+    val activeSurface = if (theme.isDark) theme.primary.copy(alpha = 0.22f) else theme.surface
+    val activeBorder = if (theme.isDark) {
+        BorderStroke(1.dp, theme.primary.copy(alpha = 0.40f))
+    } else {
+        BorderStroke(0.5.dp, theme.hairline)
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(13.dp),
+        color = trackColor,
+        border = BorderStroke(0.5.dp, theme.hairline.copy(alpha = if (theme.isDark) 0.6f else 0.9f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            options.forEach { option ->
+                val isSelected = option == selected
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelect(option) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) activeSurface else Color.Transparent,
+                    shadowElevation = if (isSelected && !theme.isDark) 1.dp else 0.dp,
+                    border = if (isSelected) activeBorder else null,
+                ) {
+                    Text(
+                        text = labelOf(option),
+                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) theme.primary else theme.textSecondary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 分组列表外部节标题：用于设置页等现代 iOS Inset Grouped List。 */
+@Composable
+fun GroupSectionLabel(text: String, modifier: Modifier = Modifier) {
+    val theme = LocalLedgerTheme.current
+    Text(
+        text = text,
+        modifier = modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = theme.textMuted,
+    )
+}
+
+/** 现代分组设置行：左侧轻量图标徽标 + 标题/精简副标题 + 右侧自定义控件或状态文本。 */
+@Composable
+fun SettingsListRow(
+    title: String,
+    subtitle: String? = null,
+    iconTint: Color = LocalLedgerTheme.current.primary,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val theme = LocalLedgerTheme.current
+    val clickableMod = if (onClick != null) modifier.clickable(onClick = onClick) else modifier
+    Row(
+        modifier = clickableMod
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (leading != null) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconTint.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                leading()
+            }
+            Spacer(Modifier.width(12.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = theme.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.textMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(10.dp))
+            trailing()
+        }
+    }
+}
+
+/** 展示币种切换胶囊（用于主页与账户页顶栏，替代含糊的「日常账本 / 所有」）。 */
+@Composable
+fun CurrencyBadgePill(
+    currencyCode: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val theme = LocalLedgerTheme.current
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(50),
+        color = theme.barBg,
+        border = BorderStroke(0.5.dp, theme.primary.copy(alpha = 0.22f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = currencyCode,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = theme.primary,
+                maxLines = 1,
+            )
+        }
+    }
+}

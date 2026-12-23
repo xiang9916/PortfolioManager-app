@@ -3,6 +3,7 @@ package io.portfoliomanager.android.ui
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Immutable
+import io.portfoliomanager.android.BuildConfig
 import io.portfoliomanager.android.data.AppSnapshot
 import io.portfoliomanager.android.data.AssetSyncPreview
 import io.portfoliomanager.android.data.CsvImportReport
@@ -11,6 +12,11 @@ import io.portfoliomanager.android.data.LanSyncClient
 import io.portfoliomanager.android.data.LanSyncQrPayload
 import io.portfoliomanager.android.data.LedgerStore
 import io.portfoliomanager.android.data.PortfolioBackupCodec
+import io.portfoliomanager.android.data.UpdateCache
+import io.portfoliomanager.android.data.UpdateCheckOutcome
+import io.portfoliomanager.android.data.UpdateChecker
+import io.portfoliomanager.android.data.UpdateSource
+import io.portfoliomanager.android.data.VersionComparator
 import io.portfoliomanager.android.data.XlsxImportReport
 import io.portfoliomanager.android.data.market.AssetLookupResult
 import io.portfoliomanager.android.data.market.MarketDataClient
@@ -23,14 +29,17 @@ import io.portfoliomanager.android.domain.AssetIdentity
 import io.portfoliomanager.android.domain.AssetTicker
 import io.portfoliomanager.android.domain.Category
 import io.portfoliomanager.android.domain.CategoryPeriodTotal
+import io.portfoliomanager.android.domain.DailyNavSnapshot
 import io.portfoliomanager.android.domain.DaySummary
 import io.portfoliomanager.android.domain.DefaultCatalog
+import io.portfoliomanager.android.domain.FIRST_DAILY_NAV_SNAPSHOT_DATE
 import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.HomePeriod
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.MonthlySummary
 import io.portfoliomanager.android.domain.NetWorthSummary
+import io.portfoliomanager.android.domain.PricePoint
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.SecuritiesValuation
 import io.portfoliomanager.android.domain.StrategyGroup
@@ -262,6 +271,23 @@ data class SnapshotDerivedIndex(
     }
 }
 
+/** 应用更新检查状态：检查中 / 是否有新版本 / 最新 tag 与来源 / 提示文案。 */
+@Immutable
+data class UpdateUiState(
+    val checking: Boolean = false,
+    val available: Boolean = false,
+    val latestTag: String? = null,
+    val latestSource: UpdateSource? = null,
+    val releaseUrl: String? = null,
+    val releaseName: String? = null,
+    val message: String? = null,
+    val errorMessage: String? = null,
+) {
+    val hasUpdate: Boolean get() = available
+    val updateAvailable: Boolean get() = available
+    val latestVersion: String? get() = latestTag
+}
+
 /** 由快照与展示偏好唯一派生全部 UI 状态；所有重计算由不可变派生索引预先承载。 */
 @Immutable
 data class MainUiState(
@@ -282,6 +308,8 @@ data class MainUiState(
     /** 局域网同步：最近一次从 Mac 拉取的资产摘要（等待用户确认覆盖）。 */
     val lanSyncPreview: AssetSyncPreview? = null,
     val lanSyncBusy: Boolean = false,
+    /** 应用更新检查状态（UpdateChecker / UpdateCache）。 */
+    val updateState: UpdateUiState = UpdateUiState(),
     /** 预先在后台（或构造时）算好的派生索引；UI-only copy 直接继承同一引用。 */
     val derivedIndex: SnapshotDerivedIndex = SnapshotDerivedIndex.derive(
         snapshot = snapshot,
@@ -380,6 +408,9 @@ class MainViewModel(
     private val now: () -> Long = System::currentTimeMillis,
     private val today: () -> String = { LocalDate.now().toString() },
     private val marketClient: MarketDataClient = MarketDataSyncService(),
+    private val updateChecker: UpdateChecker? = null,
+    private val updateCache: UpdateCache? = null,
+    private val currentVersion: String = BuildConfig.VERSION_NAME,
 ) {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "portfolio-ledger-db").apply { isDaemon = true }
@@ -406,11 +437,23 @@ class MainViewModel(
             selectedCalendarDate = todayKey,
             homeAnchorDate = todayKey,
             todayDate = todayKey,
+            updateState = initialUpdateState(),
+        )
+    }
+
+    private fun initialUpdateState(): UpdateUiState {
+        val cachedTag = updateCache?.latestTag
+        val cachedSource = updateCache?.latestSource
+        return UpdateUiState(
+            available = cachedTag != null && VersionComparator.compare(currentVersion, cachedTag) < 0,
+            latestTag = cachedTag,
+            latestSource = cachedSource,
         )
     }
 
     init {
         refresh()
+        if (updateChecker != null) checkForUpdates(manual = false)
     }
 
     /** 释放后台线程与数据库连接：先拒绝新回调，再把关闭排到 IO 队列尾部，短等待不阻塞主线程。 */
@@ -520,6 +563,19 @@ class MainViewModel(
 
     // ---- 读取与筛选 ----
 
+    /** 2027-01-01 前零写入；之后记录今日并补齐漏记日，返回最新快照列表。 */
+    private fun recordDailyNav(): List<DailyNavSnapshot>? {
+        val day = today()
+        if (day < FIRST_DAILY_NAV_SNAPSHOT_DATE) return null
+        return repository.recordAndBackfillDailyNav(day)
+    }
+
+    private fun loadSnapshotWithDailyNav(): AppSnapshot {
+        val recorded = recordDailyNav()
+        val loaded = repository.loadSnapshot()
+        return if (recorded != null) loaded.copy(dailyNavSnapshots = recorded) else loaded
+    }
+
     /** 重新从本地 SQLite 加载全部快照；派生索引与估值在后台执行器内一次算好再回主线程。 */
     fun refresh() {
         if (closed) return
@@ -529,7 +585,7 @@ class MainViewModel(
         _state.value = current.copy(loading = true, errorMessage = null)
         executor.execute {
             val outcome = runCatching {
-                val snapshot = repository.loadSnapshot()
+                val snapshot = loadSnapshotWithDailyNav()
                 val derived = SnapshotDerivedIndex.derive(
                     snapshot = snapshot,
                     displayCurrency = prefs.displayCurrency,
@@ -763,7 +819,7 @@ class MainViewModel(
         executor.execute {
             val outcome = runCatching {
                 val value = block(repository)
-                val snapshot = repository.loadSnapshot()
+                val snapshot = loadSnapshotWithDailyNav()
                 val derived = SnapshotDerivedIndex.derive(
                     snapshot = snapshot,
                     displayCurrency = prefs.displayCurrency,
@@ -975,27 +1031,31 @@ class MainViewModel(
         _state.value = current.copy(syncingMarket = true)
         networkExecutor.execute {
             val outcome = runCatching {
-                val (quote, resolvedName) = marketClient.fetchQuote(
+                val fetched = marketClient.fetchMarketQuote(
                     assetKey = asset.key,
                     ticker = asset.ticker,
                     fallbackCurrency = asset.currency,
                 )
+                val quote = fetched.quote
                 val fxList = buildList {
                     val code = (quote.currency ?: asset.currency).trim().uppercase(Locale.ROOT)
                     if (code.isNotEmpty() && code != "CNY") {
                         runCatching { marketClient.fetchFxRate(code) }.getOrNull()?.let { add(it) }
                     }
                 }
-                val names = resolvedName?.trim()?.takeIf { it.isNotEmpty() }
+                val names = fetched.name?.trim()?.takeIf { it.isNotEmpty() }
                     ?.let { mapOf(asset.key to it) }
                     ?: emptyMap()
-                Triple(quote, fxList, names)
+                SingleQuoteSync(quote, fxList, names, fetched.prices)
             }
-            outcome.onSuccess { (quote, fxRates, names) ->
+            outcome.onSuccess { sync ->
+                val quote = sync.quote
                 executor.execute {
                     val persisted = runCatching {
-                        repository.applyMarketSync(listOf(quote), fxRates, names)
-                        val snapshot = repository.loadSnapshot()
+                        repository.applyMarketSyncWithPrices(
+                            listOf(quote), sync.fxRates, sync.names, sync.prices,
+                        )
+                        val snapshot = loadSnapshotWithDailyNav()
                         val derived = SnapshotDerivedIndex.derive(
                             snapshot = snapshot,
                             displayCurrency = prefs.displayCurrency,
@@ -1070,8 +1130,10 @@ class MainViewModel(
                 }
                 executor.execute {
                     val persisted = runCatching {
-                        repository.applyMarketSync(result.quotes, result.fxRates, result.assetNames)
-                        val snapshot = repository.loadSnapshot()
+                        repository.applyMarketSyncWithPrices(
+                            result.quotes, result.fxRates, result.assetNames, result.prices,
+                        )
+                        val snapshot = loadSnapshotWithDailyNav()
                         val derived = SnapshotDerivedIndex.derive(
                             snapshot = snapshot,
                             displayCurrency = prefs.displayCurrency,
@@ -1145,7 +1207,7 @@ class MainViewModel(
                 executor.execute {
                     val persisted = runCatching {
                         repository.applyMarketSync(emptyList(), result.fxRates, emptyMap())
-                        val snapshot = repository.loadSnapshot()
+                        val snapshot = loadSnapshotWithDailyNav()
                         val derived = SnapshotDerivedIndex.derive(
                             snapshot = snapshot,
                             displayCurrency = prefs.displayCurrency,
@@ -1533,7 +1595,90 @@ class MainViewModel(
         private val CURRENCY_REGEX = Regex("^[A-Z]{3}$")
         private const val CLOSE_WAIT_MILLIS = 200L
     }
+
+    /** 检查应用更新：manual=true 供设置页调用并反馈提示；启动时以 manual=false 后台静默查一次。 */
+    fun checkForUpdates(manual: Boolean = true) {
+        if (closed) return
+        val checker = updateChecker
+        if (checker == null) {
+            if (manual) {
+                val current = _state.value.updateState
+                _state.value = _state.value.copy(
+                    updateState = current.copy(checking = false, errorMessage = "当前环境未配置更新检查"),
+                )
+            }
+            return
+        }
+        val current = _state.value.updateState
+        if (current.checking) return
+        _state.value = _state.value.copy(
+            updateState = current.copy(checking = true, errorMessage = null, message = null),
+        )
+        networkExecutor.execute {
+            val outcome = runCatching { checker.check(currentVersion) }
+            post {
+                if (closed) return@post
+                val base = _state.value.updateState
+                val next = outcome.fold(
+                    onSuccess = { result ->
+                        when (result) {
+                            is UpdateCheckOutcome.UpdateAvailable -> {
+                                updateCache?.save(result.release)
+                                UpdateUiState(
+                                    checking = false,
+                                    available = true,
+                                    latestTag = result.release.tag,
+                                    latestSource = result.release.source,
+                                    releaseUrl = result.release.releaseUrl,
+                                    releaseName = result.release.name,
+                                    message = if (manual) "发现新版本 ${result.release.tag}" else null,
+                                )
+                            }
+                            is UpdateCheckOutcome.UpToDate -> {
+                                updateCache?.save(result.latestTag, result.source)
+                                UpdateUiState(
+                                    checking = false,
+                                    available = false,
+                                    latestTag = result.latestTag,
+                                    latestSource = result.source,
+                                    message = if (manual) "已是最新版本" else null,
+                                )
+                            }
+                            is UpdateCheckOutcome.Failed -> if (manual) {
+                                base.copy(
+                                    checking = false,
+                                    message = null,
+                                    errorMessage = "检查更新失败：${result.message}",
+                                )
+                            } else {
+                                base.copy(checking = false)
+                            }
+                        }
+                    },
+                    onFailure = { error ->
+                        if (manual) {
+                            base.copy(
+                                checking = false,
+                                message = null,
+                                errorMessage = "检查更新失败：${error.userFacingMessage()}",
+                            )
+                        } else {
+                            base.copy(checking = false)
+                        }
+                    },
+                )
+                _state.value = _state.value.copy(updateState = next)
+            }
+        }
+    }
 }
+
+private data class SingleQuoteSync(
+    val quote: Quote,
+    val fxRates: List<FxRate>,
+    val names: Map<String, String>,
+    val prices: List<PricePoint>,
+)
 
 private fun Throwable.userFacingMessage(): String {
     val raw = message?.trim().orEmpty()

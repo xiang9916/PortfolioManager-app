@@ -2,6 +2,7 @@
 
 package io.portfoliomanager.android.ui
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -109,6 +111,7 @@ fun AppNavigation(
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     var calculatorRequest by remember { mutableStateOf<CalculatorEntryRequest?>(null) }
     var showLanSync by remember { mutableStateOf(false) }
+    var showDailyNavHistory by remember { mutableStateOf(false) }
     var csvReport by remember { mutableStateOf<CsvImportReport?>(null) }
     var xlsxReport by remember { mutableStateOf<XlsxImportReport?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -143,8 +146,13 @@ fun AppNavigation(
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         // 内容层铺满全屏，滚动列表可穿透至悬浮毛玻璃底栏下方
-        Box(modifier = Modifier.fillMaxSize()) {
-            when (selectedTab) {
+        Crossfade(
+            targetState = selectedTab,
+            animationSpec = tween(durationMillis = 160),
+            label = "nav_tab_crossfade",
+            modifier = Modifier.fillMaxSize(),
+        ) { tabIndex ->
+            when (tabIndex) {
                 0 -> HomeScreen(
                     state = state,
                     listState = homeListState,
@@ -152,6 +160,7 @@ fun AppNavigation(
                     onCyclePeriod = { viewModel.cycleHomePeriod() },
                     onShiftAnchor = { delta -> viewModel.shiftHomeAnchor(delta) },
                     onOpenEntry = { request -> calculatorRequest = request },
+                    onOpenDailyNavHistory = { showDailyNavHistory = true },
                 )
                 1 -> AccountsScreen(
                     state = state,
@@ -212,6 +221,7 @@ fun AppNavigation(
                     onSelectTheme = { themeId -> viewModel.setThemePreset(themeId) },
                     onSelectUiDensity = { densityId -> viewModel.setUiDensity(densityId) },
                     onOpenLanSync = { showLanSync = true },
+                    onCheckUpdate = { viewModel.checkForUpdates(manual = true) },
                 )
             }
         }
@@ -220,6 +230,7 @@ fun AppNavigation(
         LedgerBottomBar(
             selectedIndex = selectedTab,
             onSelect = { index -> selectedTab = index },
+            hasUpdateBadge = state.updateState.available,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -248,6 +259,13 @@ fun AppNavigation(
             onConfirmOverwrite = { cb -> viewModel.confirmLanSyncOverwriteFromMac(cb) },
             onPushToMac = { payload, cb -> viewModel.pushLanSyncToMac(payload, cb) },
             onDismiss = { showLanSync = false },
+        )
+    }
+
+    if (showDailyNavHistory) {
+        DailyNavHistoryDialog(
+            state = state,
+            onDismiss = { showDailyNavHistory = false },
         )
     }
 
@@ -424,6 +442,7 @@ private fun formatIncomingFileSize(size: Int): String = when {
 private fun LedgerBottomBar(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
+    hasUpdateBadge: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val theme = LocalLedgerTheme.current
@@ -495,7 +514,18 @@ private fun LedgerBottomBar(
                             0 -> HomeGlassGlyph(primaryTone, secondaryTone, isSelected)
                             1 -> AccountGlassGlyph(primaryTone, secondaryTone, isSelected)
                             2 -> DetailsGlassGlyph(primaryTone, secondaryTone, isSelected)
-                            else -> SettingsGlassGlyph(primaryTone, secondaryTone, isSelected)
+                            else -> Box {
+                                SettingsGlassGlyph(primaryTone, secondaryTone, isSelected)
+                                if (hasUpdateBadge) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(theme.expense),
+                                    )
+                                }
+                            }
                         }
                         Spacer(Modifier.height(3.dp))
                         Text(

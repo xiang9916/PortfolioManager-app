@@ -27,6 +27,17 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 2) migrateToV2(db)
         if (oldVersion < 3) migrateToV3(db)
         if (oldVersion < 4) migrateToV4(db)
+        if (oldVersion < 5) migrateToV5(db)
+    }
+
+    /** v4 -> v5：历史日线 prices 与每日净值快照表；幂等可重复执行。 */
+    private fun migrateToV5(db: SQLiteDatabase) {
+        LedgerSchemaMigrator.migrateToV5(object : SchemaMigrationPort {
+            override fun execSql(sql: String) = db.execSQL(sql)
+            override fun tableExists(table: String): Boolean = this@LedgerDatabaseHelper.tableExists(db, table)
+            override fun columnExists(table: String, column: String): Boolean =
+                this@LedgerDatabaseHelper.columnExists(db, table, column)
+        })
     }
 
     /** v3 -> v4：策略分组、资产分组归属、账户备注/到期日；幂等可重复执行。 */
@@ -148,7 +159,7 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DB_NAME: String = "portfolio_ledger.db"
-        const val DB_VERSION: Int = 4
+        const val DB_VERSION: Int = 5
         const val DATABASE_NAME: String = DB_NAME
         const val DATABASE_VERSION: Int = DB_VERSION
 
@@ -325,6 +336,8 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 value TEXT NOT NULL
             )
             """.trimIndent(),
+            LedgerSchemaMigrator.PRICES_TABLE,
+            LedgerSchemaMigrator.DAILY_NAV_SNAPSHOTS_TABLE,
         )
     }
 }

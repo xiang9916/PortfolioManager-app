@@ -207,93 +207,106 @@ internal fun ReorderableAccountList(
     val theme = LocalLedgerTheme.current
     val haptic = LocalHapticFeedback.current
     val fallbackHeightPx = with(LocalDensity.current) { 58.dp.toPx() }
+    val dividerHeightPx = with(LocalDensity.current) { 0.5.dp.toPx() }
     val items = remember { mutableStateListOf<Account>() }
     val itemHeights = remember { mutableStateMapOf<Long, Int>() }
-    LaunchedEffect(accounts) {
-        items.clear()
-        items.addAll(accounts)
-    }
     var draggingId by remember { mutableStateOf<Long?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(accounts) {
+        if (draggingId == null) {
+            items.clear()
+            items.addAll(accounts)
+        }
+    }
     val canReorder = items.size > 1
 
     Column(modifier = Modifier.fillMaxWidth()) {
         items.forEachIndexed { index, account ->
-            if (index > 0) InsetRowDivider()
-            val isDragging = draggingId == account.id
-            val scale by animateFloatAsState(
-                targetValue = if (isDragging) 1.015f else 1f,
-                animationSpec = tween(140),
-                label = "account_drag_scale",
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onSizeChanged { size -> if (size.height > 0) itemHeights[account.id] = size.height }
-                    .zIndex(if (isDragging) 10f else 0f)
-                    .graphicsLayer {
-                        translationY = if (isDragging) dragOffsetY else 0f
-                        scaleX = scale
-                        scaleY = scale
-                        shadowElevation = if (isDragging) 12f else 0f
-                    }
-                    .clip(RoundedCornerShape(if (isDragging) 12.dp else 0.dp))
-                    .background(if (isDragging) theme.barBg.copy(alpha = 0.85f) else Color.Transparent)
-                    .then(
-                        if (canReorder) {
-                            Modifier.pointerInput(account.id) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        draggingId = account.id
-                                        dragOffsetY = 0f
-                                    },
-                                    onDragEnd = {
-                                        draggingId = null
-                                        dragOffsetY = 0f
-                                        onReorder(items.map { it.id })
-                                    },
-                                    onDragCancel = {
-                                        draggingId = null
-                                        dragOffsetY = 0f
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        dragOffsetY += dragAmount.y
-                                        val cur = items.indexOfFirst { it.id == account.id }
-                                        if (cur >= 0) {
-                                            if (cur < items.lastIndex) {
-                                                val nextHeight = (itemHeights[items[cur + 1].id] ?: fallbackHeightPx.toInt()).toFloat()
-                                                if (dragOffsetY > nextHeight * 0.55f) {
-                                                    val moved = items.removeAt(cur)
-                                                    items.add(cur + 1, moved)
-                                                    dragOffsetY -= nextHeight
-                                                }
-                                            }
-                                            if (cur > 0) {
-                                                val prevHeight = (itemHeights[items[cur - 1].id] ?: fallbackHeightPx.toInt()).toFloat()
-                                                if (dragOffsetY < -prevHeight * 0.55f) {
-                                                    val moved = items.removeAt(cur)
-                                                    items.add(cur - 1, moved)
-                                                    dragOffsetY += prevHeight
-                                                }
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                AccountRow(
-                    account = account,
-                    balance = balancesById[account.id],
-                    masked = masked,
-                    isCredit = isLiability,
-                    onClick = { if (draggingId == null) onClickAccount(account) },
+            androidx.compose.runtime.key(account.id) {
+                val isDragging = draggingId == account.id
+                val scale by animateFloatAsState(
+                    targetValue = if (isDragging) 1.015f else 1f,
+                    animationSpec = tween(140),
+                    label = "account_drag_scale",
                 )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (index > 0) InsetRowDivider()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { size -> if (size.height > 0) itemHeights[account.id] = size.height }
+                            .zIndex(if (isDragging) 10f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragOffsetY else 0f
+                                scaleX = scale
+                                scaleY = scale
+                                shadowElevation = if (isDragging) 12f else 0f
+                            }
+                            .clip(RoundedCornerShape(if (isDragging) 12.dp else 0.dp))
+                            .background(if (isDragging) theme.barBg.copy(alpha = 0.85f) else Color.Transparent)
+                            .then(
+                                if (canReorder) {
+                                    Modifier.pointerInput(account.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                draggingId = account.id
+                                                dragOffsetY = 0f
+                                            },
+                                            onDragEnd = {
+                                                draggingId = null
+                                                dragOffsetY = 0f
+                                                onReorder(items.map { it.id })
+                                            },
+                                            onDragCancel = {
+                                                draggingId = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetY += dragAmount.y
+                                                var cur = items.indexOfFirst { it.id == account.id }
+                                                while (cur >= 0) {
+                                                    var swapped = false
+                                                    if (cur < items.lastIndex) {
+                                                        val nextStep = (itemHeights[items[cur + 1].id] ?: fallbackHeightPx.toInt()).toFloat() + dividerHeightPx
+                                                        if (dragOffsetY > nextStep * 0.55f) {
+                                                            val moved = items.removeAt(cur)
+                                                            items.add(cur + 1, moved)
+                                                            dragOffsetY -= nextStep
+                                                            cur += 1
+                                                            swapped = true
+                                                        }
+                                                    }
+                                                    if (!swapped && cur > 0) {
+                                                        val prevStep = (itemHeights[items[cur - 1].id] ?: fallbackHeightPx.toInt()).toFloat() + dividerHeightPx
+                                                        if (dragOffsetY < -prevStep * 0.55f) {
+                                                            val moved = items.removeAt(cur)
+                                                            items.add(cur - 1, moved)
+                                                            dragOffsetY += prevStep
+                                                            cur -= 1
+                                                            swapped = true
+                                                        }
+                                                    }
+                                                    if (!swapped) break
+                                                }
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        AccountRow(
+                            account = account,
+                            balance = balancesById[account.id],
+                            masked = masked,
+                            isCredit = isLiability,
+                            onClick = { if (draggingId == null) onClickAccount(account) },
+                        )
+                    }
+                }
             }
         }
     }
@@ -393,7 +406,7 @@ internal fun AccountRow(
             }
             if (account.type == AccountType.CREDIT) {
                 val limit = account.creditLimit
-                Spacer(Modifier.height(1.5.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = when {
                         masked -> "额度 ****"
@@ -404,6 +417,18 @@ internal fun AccountRow(
                     color = theme.textMuted,
                     maxLines = 1,
                 )
+                if (!masked && limit != null && limit > 0.0 && debt > 0.0) {
+                    val ratio = (debt / limit).toFloat().coerceIn(0f, 1f)
+                    Spacer(Modifier.height(3.dp))
+                    Box(modifier = Modifier.width(68.dp)) {
+                        ProgressTrack(
+                            progress = ratio,
+                            color = if (ratio > 0.8f) theme.expense else theme.primary,
+                            trackColor = theme.trackGray,
+                            height = 3.dp,
+                        )
+                    }
+                }
             } else if (account.currency.uppercase() != "CNY") {
                 val cnyText = if (isCredit) (balance?.outstandingDebtCny ?: 0.0) else (balance?.balanceCny ?: 0.0)
                 Spacer(Modifier.height(1.5.dp))

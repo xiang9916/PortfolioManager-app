@@ -1,3 +1,4 @@
+import Foundation
 import SQLite3
 
 // SQLITE_TRANSIENT is a C macro, not exposed to Swift; define it here.
@@ -145,6 +146,87 @@ public final class Database {
         try exec(sql)
     }
 
+    // MARK: - 每日净值快照 (Schema v12 / ADR 0016)
+
+    public func upsertDailyNavSnapshot(_ snapshot: DailyNavSnapshot) throws {
+        try upsertDailyNavSnapshots([snapshot])
+    }
+
+    public func upsertDailyNavSnapshots(_ snapshots: [DailyNavSnapshot]) throws {
+        guard !snapshots.isEmpty else { return }
+        let encoded: [(snapshot: DailyNavSnapshot, strategies: String, baseline: String)] = try snapshots.map {
+            ($0, try encodeDailyNavJSON($0.strategies), try encodeDailyNavJSON($0.holdingsBaseline))
+        }
+        try inTransaction {
+            let stmt = try prepared("""
+                INSERT INTO daily_nav_snapshots(date, invest_market_value, invest_cost,
+                    invest_unrealized_gain, domestic_value, overseas_value,
+                    strategy_breakdown_json, holdings_baseline_json)
+                VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(date) DO UPDATE SET
+                    invest_market_value=excluded.invest_market_value,
+                    invest_cost=excluded.invest_cost,
+                    invest_unrealized_gain=excluded.invest_unrealized_gain,
+                    domestic_value=excluded.domestic_value,
+                    overseas_value=excluded.overseas_value,
+                    strategy_breakdown_json=excluded.strategy_breakdown_json,
+                    holdings_baseline_json=excluded.holdings_baseline_json
+                """)
+            defer { sqlite3_finalize(stmt) }
+            for item in encoded {
+                bindText(stmt, 1, item.snapshot.date)
+                sqlite3_bind_double(stmt, 2, item.snapshot.investMarketValue)
+                sqlite3_bind_double(stmt, 3, item.snapshot.investCost)
+                sqlite3_bind_double(stmt, 4, item.snapshot.investUnrealizedGain)
+                sqlite3_bind_double(stmt, 5, item.snapshot.domesticValue)
+                sqlite3_bind_double(stmt, 6, item.snapshot.overseasValue)
+                bindText(stmt, 7, item.strategies)
+                bindText(stmt, 8, item.baseline)
+                try stepAndReset(stmt)
+            }
+        }
+    }
+
+    public func fetchDailyNavSnapshots() throws -> [DailyNavSnapshot] {
+        let sql = """
+            SELECT date, invest_market_value, invest_cost, invest_unrealized_gain,
+                   domestic_value, overseas_value, strategy_breakdown_json, holdings_baseline_json
+            FROM daily_nav_snapshots
+            ORDER BY date ASC
+            """
+        let stmt = try prepared(sql)
+        defer { sqlite3_finalize(stmt) }
+        var out: [DailyNavSnapshot] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(DailyNavSnapshot(
+                date: colText(stmt, 0) ?? "",
+                investMarketValue: sqlite3_column_double(stmt, 1),
+                investCost: sqlite3_column_double(stmt, 2),
+                investUnrealizedGain: sqlite3_column_double(stmt, 3),
+                domesticValue: sqlite3_column_double(stmt, 4),
+                overseasValue: sqlite3_column_double(stmt, 5),
+                strategies: decodeDailyNavArray(DailyStrategySnapshot.self, from: colText(stmt, 6)),
+                holdingsBaseline: decodeDailyNavArray(DailyHoldingBaseline.self, from: colText(stmt, 7))))
+        }
+        return out
+    }
+
+    public func clearDailyNavSnapshots() throws {
+        try exec("DELETE FROM daily_nav_snapshots")
+    }
+
+    private func encodeDailyNavJSON<T: Encodable>(_ value: T) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(value)
+        return String(data: data, encoding: .utf8) ?? "[]"
+    }
+
+    private func decodeDailyNavArray<T: Decodable>(_ type: T.Type, from raw: String?) -> [T] {
+        guard let raw, !raw.isEmpty, let data = raw.data(using: .utf8) else { return [] }
+        return (try? JSONDecoder().decode([T].self, from: data)) ?? []
+    }
+
     private func bindText(_ stmt: OpaquePointer?, _ idx: Int32, _ s: String?) {
         if let s = s {
             s.withCString { _ = sqlite3_bind_text(stmt, idx, $0, -1, SQLITE_TRANSIENT) }
@@ -283,7 +365,7 @@ public final class Database {
     public func clearAssetsData() throws {
         try inTransaction {
             for t in ["holdings", "prices", "quotes", "dividends", "dividend_fetch_meta",
-                      "snapshots", "assets", "fx_rates"] {
+                      "snapshots", "daily_nav_snapshots", "assets", "fx_rates"] {
                 try exec("DELETE FROM " + t)
             }
             // 策略分组属于资产域：清掉自定义分组，但系统内置默认分组必须保留。
@@ -736,10 +818,11 @@ public final class Database {
                                      fxRates: [FxRate],
                                      quotes: [Quote],
                                      dividends: [DividendRecord],
-                                     dividendMetas: [DividendFetchMeta]) throws {
+                                     dividendMetas: [DividendFetchMeta],
+                                     dailyNavSnapshots: [DailyNavSnapshot] = []) throws {
         try inTransaction {
             for t in ["holdings", "quotes", "fx_rates", "dividends", "dividend_fetch_meta",
-                      "assets", "strategy_groups"] {
+                      "assets", "strategy_groups", "daily_nav_snapshots"] {
                 try exec("DELETE FROM " + t)
             }
 
@@ -827,6 +910,25 @@ public final class Database {
                 bindText(mStmt, 3, m.source)
                 bindText(mStmt, 4, m.fetchedAt)
                 try stepAndReset(mStmt)
+            }
+
+            let navStmt = try prepared("""
+                INSERT OR REPLACE INTO daily_nav_snapshots(date, invest_market_value, invest_cost,
+                    invest_unrealized_gain, domestic_value, overseas_value,
+                    strategy_breakdown_json, holdings_baseline_json)
+                VALUES(?,?,?,?,?,?,?,?)
+                """)
+            defer { sqlite3_finalize(navStmt) }
+            for s in dailyNavSnapshots {
+                bindText(navStmt, 1, s.date)
+                sqlite3_bind_double(navStmt, 2, s.investMarketValue)
+                sqlite3_bind_double(navStmt, 3, s.investCost)
+                sqlite3_bind_double(navStmt, 4, s.investUnrealizedGain)
+                sqlite3_bind_double(navStmt, 5, s.domesticValue)
+                sqlite3_bind_double(navStmt, 6, s.overseasValue)
+                bindText(navStmt, 7, try encodeDailyNavJSON(s.strategies))
+                bindText(navStmt, 8, try encodeDailyNavJSON(s.holdingsBaseline))
+                try stepAndReset(navStmt)
             }
 
             try exec("UPDATE assets SET strategy_group_id = 'default' WHERE strategy_group_id IS NULL OR strategy_group_id = '' OR strategy_group_id NOT IN (SELECT id FROM strategy_groups)")

@@ -5,6 +5,7 @@ import io.portfoliomanager.android.domain.AccountType
 import io.portfoliomanager.android.domain.Asset
 import io.portfoliomanager.android.domain.AssetIdentity
 import io.portfoliomanager.android.domain.Category
+import io.portfoliomanager.android.domain.DailyNavSnapshot
 import io.portfoliomanager.android.domain.DividendFetchMeta
 import io.portfoliomanager.android.domain.DividendFetchStatus
 import io.portfoliomanager.android.domain.DividendRecord
@@ -31,7 +32,7 @@ data class LedgerExtension(
 )
 
 data class PortfolioBackupBundle(
-    val schemaVersion: Int = 11,
+    val schemaVersion: Int = 12,
     val assets: List<Asset> = emptyList(),
     val holdings: List<Holding> = emptyList(),
     val snapshots: List<Snapshot> = emptyList(),
@@ -43,6 +44,7 @@ data class PortfolioBackupBundle(
     val dividendFetchMeta: List<DividendFetchMeta> = emptyList(),
     val ledgerExtension: LedgerExtension? = null,
     val strategyGroups: List<StrategyGroup> = emptyList(),
+    val dailyNavSnapshots: List<DailyNavSnapshot> = emptyList(),
 )
 
 /** 局域网扫码同步前的摘要：来源设备 / 导出时间 / 各表数量。 */
@@ -55,11 +57,11 @@ data class AssetSyncPreview(
 )
 
 /**
- * Schema v11 backup codec. The portfolio tables mirror macOS BackupManager.exportJSON
+ * Schema v12 backup codec. The portfolio tables mirror macOS BackupManager.exportJSON
  * column-for-column; the Android-only ledger tables live under ledger_extension.
  */
 object PortfolioBackupCodec {
-    const val SCHEMA_VERSION: Int = 11
+    const val SCHEMA_VERSION: Int = 12
 
     fun encode(bundle: PortfolioBackupBundle): String {
         val root = LinkedHashMap<String, JsonValue>()
@@ -74,6 +76,9 @@ object PortfolioBackupCodec {
         root["quotes"] = JsonValue.JsonArray(bundle.quotes.map(::encodeQuote))
         root["dividends"] = JsonValue.JsonArray(bundle.dividends.map(::encodeDividend))
         root["dividend_fetch_meta"] = JsonValue.JsonArray(bundle.dividendFetchMeta.map(::encodeDividendMeta))
+        root["daily_nav_snapshots"] = JsonValue.JsonArray(
+            bundle.dailyNavSnapshots.map { encodeDailyNavSnapshot(it, includeLedgerColumns = true) },
+        )
         bundle.ledgerExtension?.let { root["ledger_extension"] = encodeLedgerExtension(it) }
         return SimpleJson.stringify(JsonValue.JsonObject(root))
     }
@@ -109,6 +114,9 @@ object PortfolioBackupCodec {
             }
         }
         val ledgerExtension = root.entries["ledger_extension"]?.let(::decodeLedgerExtension)
+        val dailyNavSnapshots = rows(root, "daily_nav_snapshots").mapIndexedNotNull { index, row ->
+            decodeDailyNavSnapshot(row, index)
+        }
         return PortfolioBackupBundle(
             schemaVersion = schemaVersion,
             assets = assets,
@@ -122,6 +130,7 @@ object PortfolioBackupCodec {
             dividendFetchMeta = metaByAsset.values.toList(),
             ledgerExtension = ledgerExtension,
             strategyGroups = strategyGroups,
+            dailyNavSnapshots = dailyNavSnapshots,
         )
     }
 
@@ -144,6 +153,9 @@ object PortfolioBackupCodec {
         root["fx_rates"] = JsonValue.JsonArray(snapshot.fxRates.map(::encodeFxRate))
         root["dividends"] = JsonValue.JsonArray(snapshot.dividends.map(::encodeDividend))
         root["dividend_fetch_meta"] = JsonValue.JsonArray(snapshot.dividendFetchMeta.map(::encodeDividendMeta))
+        root["daily_nav_snapshots"] = JsonValue.JsonArray(
+            snapshot.dailyNavSnapshots.map { encodeDailyNavSnapshot(it, includeLedgerColumns = false) },
+        )
         return SimpleJson.stringify(JsonValue.JsonObject(root))
     }
 
@@ -160,6 +172,7 @@ object PortfolioBackupCodec {
             holdings = snapshot.holdings,
             fxRates = snapshot.fxRates,
             quotes = snapshot.quotes,
+            dailyNavSnapshots = snapshot.dailyNavSnapshots,
         ),
         deviceName = deviceName,
         exportedAt = exportedAt,
@@ -195,6 +208,13 @@ object PortfolioBackupCodec {
 
     fun inspectAssetOnlyJson(jsonText: String): AssetSyncPreview =
         inspectAssetOnlyJson(jsonText.removePrefix("\uFEFF").toByteArray(Charsets.UTF_8))
+
+    /** 解码资产专用 / 局域网同步 JSON（与 macOS AssetOnlyJSONCodec 互通的字段口径）。 */
+    fun decodeAssetOnlyJson(jsonText: String): PortfolioBackupBundle =
+        decode(jsonText.removePrefix("\uFEFF"))
+
+    fun decodeAssetOnlyJson(bytes: ByteArray): PortfolioBackupBundle =
+        decodeAssetOnlyJson(String(bytes, Charsets.UTF_8))
 
     // ---- encoding ----
 
@@ -288,6 +308,34 @@ object PortfolioBackupCodec {
         "source" to nullableString(meta.source),
         "fetched_at" to meta.fetchedAt.toJsonValue(),
     ))
+
+    private fun encodeDailyNavSnapshot(
+        snapshot: DailyNavSnapshot,
+        includeLedgerColumns: Boolean,
+    ): JsonValue {
+        val fields = linkedMapOf<String, JsonValue>(
+            "date" to snapshot.date.toJsonValue(),
+            "invest_market_value" to snapshot.investMarketValue.toJsonValue(),
+            "invest_cost" to snapshot.investCost.toJsonValue(),
+            "invest_unrealized_gain" to snapshot.investUnrealizedGain.toJsonValue(),
+            "domestic_value" to snapshot.domesticValue.toJsonValue(),
+            "overseas_value" to snapshot.overseasValue.toJsonValue(),
+            "strategy_breakdown_json" to
+                DailyNavSnapshotJson.encodeStrategiesText(snapshot.strategies).toJsonValue(),
+            "holdings_baseline_json" to
+                DailyNavSnapshotJson.encodeBaselinesText(snapshot.holdingsBaseline).toJsonValue(),
+        )
+        if (includeLedgerColumns) {
+            fields["net_worth"] = nullableDouble(snapshot.netWorth)
+            fields["total_assets"] = nullableDouble(snapshot.totalAssets)
+            fields["total_liabilities"] = nullableDouble(snapshot.totalLiabilities)
+            fields["cash_value"] = nullableDouble(snapshot.cashValue)
+            fields["credit_debt"] = nullableDouble(snapshot.creditDebt)
+            fields["receivable_value"] = nullableDouble(snapshot.receivableValue)
+            fields["payable_debt"] = nullableDouble(snapshot.payableDebt)
+        }
+        return JsonValue.JsonObject(fields)
+    }
 
     private fun encodeLedgerExtension(extension: LedgerExtension): JsonValue = JsonValue.JsonObject(linkedMapOf(
         "ledger_schema_version" to extension.ledgerSchemaVersion.toJsonValue(),
@@ -513,6 +561,46 @@ object PortfolioBackupCodec {
         )
     }
 
+    private fun decodeDailyNavSnapshot(row: JsonValue.JsonObject, index: Int): DailyNavSnapshot? {
+        val date = row.str("date")?.trim().orEmpty()
+        if (date.isEmpty()) return null
+        return DailyNavSnapshot(
+            date = date,
+            investMarketValue = optionalNumber(row, "invest_market_value", "investMarketValue") ?: 0.0,
+            investCost = optionalNumber(row, "invest_cost", "investCost") ?: 0.0,
+            investUnrealizedGain = optionalNumber(
+                row, "invest_unrealized_gain", "investUnrealizedGain",
+            ) ?: 0.0,
+            domesticValue = optionalNumber(row, "domestic_value", "domesticValue") ?: 0.0,
+            overseasValue = optionalNumber(row, "overseas_value", "overseasValue") ?: 0.0,
+            strategies = DailyNavSnapshotJson.strategiesFromValue(
+                row.entries["strategy_breakdown_json"]
+                    ?: row.entries["strategies"]
+                    ?: row.entries["strategyBreakdown"],
+            ),
+            holdingsBaseline = DailyNavSnapshotJson.baselinesFromValue(
+                row.entries["holdings_baseline_json"]
+                    ?: row.entries["holdings_baseline"]
+                    ?: row.entries["holdingsBaseline"],
+            ),
+            netWorth = optionalNumber(row, "net_worth", "netWorth"),
+            totalAssets = optionalNumber(row, "total_assets", "totalAssets"),
+            totalLiabilities = optionalNumber(row, "total_liabilities", "totalLiabilities"),
+            cashValue = optionalNumber(row, "cash_value", "cashValue"),
+            creditDebt = optionalNumber(row, "credit_debt", "creditDebt"),
+            receivableValue = optionalNumber(row, "receivable_value", "receivableValue"),
+            payableDebt = optionalNumber(row, "payable_debt", "payableDebt"),
+        )
+    }
+
+    private fun optionalNumber(row: JsonValue.JsonObject, vararg keys: String): Double? {
+        for (key in keys) {
+            row.dbl(key)?.let { return it }
+            row.str(key)?.toDoubleOrNull()?.let { return it }
+        }
+        return null
+    }
+
     private fun decodeLedgerExtension(node: JsonValue): LedgerExtension {
         val obj = node as? JsonValue.JsonObject
             ?: throw IllegalArgumentException("Backup field 'ledger_extension' must be an object")
@@ -622,5 +710,6 @@ object PortfolioBackupCodec {
 
     private val ASSET_ONLY_TABLES = listOf(
         "strategy_groups", "assets", "holdings", "quotes", "fx_rates", "dividends", "dividend_fetch_meta",
+        "daily_nav_snapshots",
     )
 }

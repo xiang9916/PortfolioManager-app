@@ -49,7 +49,38 @@ struct GlobalToolbarContent: ToolbarContent {
                 Label("导入备份", systemImage: "square.and.arrow.down")
             }
             .help("导入备份数据 JSON")
+
+            Button {
+                if let release = store.updateAvailable {
+                    NSWorkspace.shared.open(release.releaseURL)
+                } else {
+                    Task { await store.checkForUpdates(manual: true) }
+                }
+            } label: {
+                if let release = store.updateAvailable {
+                    Label("有新版本 \(release.tag)", systemImage: "arrow.down.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color.accentColor)
+                } else {
+                    Label(store.updateChecking ? "检查更新中" : "检查更新", systemImage: "arrow.down.circle")
+                }
+            }
+            .disabled(store.updateChecking)
+            .help(updateButtonHelp)
         }
+    }
+
+    private var updateButtonHelp: String {
+        if let release = store.updateAvailable {
+            return "发现新版本 \(release.tag)（当前 \(store.currentAppVersion)），点击打开下载页"
+        }
+        if store.updateChecking {
+            return "正在检查更新…"
+        }
+        if let err = store.updateError {
+            return "上次检查更新失败：\(err)（点击重试）"
+        }
+        return "检查新版本（当前 \(store.currentAppVersion)）"
     }
 }
 

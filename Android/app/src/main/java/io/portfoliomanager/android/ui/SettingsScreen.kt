@@ -28,7 +28,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.portfoliomanager.android.data.CsvFormat
@@ -56,12 +62,16 @@ import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.DefaultCatalog
 import io.portfoliomanager.android.domain.UiDensity
 import io.portfoliomanager.android.ui.theme.LedgerDimens
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
+import io.portfoliomanager.android.BuildConfig
 import io.portfoliomanager.android.ui.theme.LedgerThemePreset
 import io.portfoliomanager.android.ui.theme.LocalLedgerSpacing
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import io.portfoliomanager.android.ui.theme.ledgerThemeTokens
 
-/** 设置页：绿色安全卡、外观主题选择、iOS 记账本 xlsx 迁移、PortfolioManager JSON 互通、手机账单 CSV 与多币种汇率。 */
+/** 设置页：现代 iOS 分组列表架构（本地安全概览、外观与密度、同步与迁移、多币种汇率与文件权限）。 */
 @Composable
 fun SettingsScreen(
     state: MainUiState,
@@ -73,7 +83,9 @@ fun SettingsScreen(
     onSelectTheme: (String) -> Unit,
     onSelectUiDensity: (String) -> Unit = {},
     onOpenLanSync: () -> Unit = {},
+    onCheckUpdate: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val theme = LocalLedgerTheme.current
     val spacing = LocalLedgerSpacing.current
     val accounts = state.allActiveAccounts
@@ -86,276 +98,246 @@ fun SettingsScreen(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().background(theme.pageBg).navigationBarsPadding(),
-        contentPadding = PaddingValues(start = spacing.screenHorizontal, end = spacing.screenHorizontal, bottom = LedgerDimens.ScrollBottomClearance),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(theme.pageBg)
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(
+            start = spacing.screenHorizontal,
+            end = spacing.screenHorizontal,
+            bottom = LedgerDimens.ScrollBottomClearance,
+        ),
         verticalArrangement = Arrangement.spacedBy(spacing.sectionGap),
     ) {
         item(key = "settings-title") {
             Column(modifier = Modifier.statusBarsPadding().padding(top = 10.dp, bottom = 2.dp)) {
-                Text("设置", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = theme.inkPrimary)
-                Text("本地账本存储 · 按需拉取公开行情与汇率", style = MaterialTheme.typography.bodySmall, color = theme.textMuted)
+                Text(
+                    text = "设置",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.inkPrimary,
+                )
+                Text(
+                    text = "本机离线优先 · 按需拉取公开行情与汇率",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.textMuted,
+                )
             }
         }
 
+        // ---- 安全与数据概览卡 ----
         item(key = "settings-security") {
-            SectionCard(containerColor = theme.securityCardBg, contentPadding = PaddingValues(16.dp)) {
+            SectionCard(containerColor = theme.securityCardBg, contentPadding = PaddingValues(15.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(theme.securityCardAccent.copy(alpha = 0.18f)),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(theme.securityCardAccent.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Filled.Lock, contentDescription = null, tint = theme.securityCardAccent, modifier = Modifier.size(22.dp))
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = theme.securityCardAccent,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(11.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("本机 SQLite 存储 · 持仓绝不上传", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = theme.securityCardAccent)
-                        Text("账本与持仓 100% 存于本机；联网仅用于按需从 Yahoo Finance / 天天基金拉取公开行情与汇率（与 Mac 端同源）。", style = MaterialTheme.typography.bodySmall, color = theme.textSecondary)
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = theme.securityTileBg) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("设备 ID", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary, modifier = Modifier.weight(1f))
-                            Pill(text = "仅存本机", color = theme.primary, background = theme.barBg)
-                        }
-                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = state.snapshot.syncMeta.deviceId.ifBlank { "—" },
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 16.sp,
-                            color = theme.inkPrimary,
+                            text = "本机 SQLite 存储 · 持仓绝不上传",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = theme.securityCardAccent,
+                        )
+                        Text(
+                            text = "联网仅用于按需拉取 Yahoo / 天天基金公开行情与汇率",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatTile(label = "账户数", value = accounts.size.toString(), modifier = Modifier.weight(1f), containerColor = theme.securityTileBg, labelColor = theme.textSecondary, valueColor = theme.inkPrimary, valueStyle = MaterialTheme.typography.titleLarge)
-                    StatTile(label = "流水数", value = state.activeTransactions.size.toString(), modifier = Modifier.weight(1f), containerColor = theme.securityTileBg, labelColor = theme.textSecondary, valueColor = theme.inkPrimary, valueStyle = MaterialTheme.typography.titleLarge)
-                    StatTile(label = "证券持仓数", value = state.snapshot.holdings.size.toString(), modifier = Modifier.weight(1f), containerColor = theme.securityTileBg, labelColor = theme.textSecondary, valueColor = theme.inkPrimary, valueStyle = MaterialTheme.typography.titleLarge)
-                }
-            }
-        }
-
-        item(key = "settings-file-access") {
-            SectionCard(
-                title = "文件读取权限与分享导入指南",
-                subtitle = "系统分享直导无需额外权限；国产机可选授权本机文件读取",
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "本机文件读取权限",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = theme.inkPrimary,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = if (safActions.hasFileAccessPermission) {
-                                "已授权 · 可直接读取 file:// 分享的本机文件"
-                            } else {
-                                "未授权 · 可选（系统选择器与分享导入仍可正常使用）"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (safActions.hasFileAccessPermission) theme.income else theme.textMuted,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Pill(
-                        text = if (safActions.hasFileAccessPermission) "已授权" else "未授权 · 可选",
-                        color = if (safActions.hasFileAccessPermission) theme.income else theme.textMuted,
+                    StatTile(
+                        label = "账户",
+                        value = accounts.size.toString(),
+                        modifier = Modifier.weight(1f),
+                        containerColor = theme.securityTileBg,
+                        labelColor = theme.textSecondary,
+                        valueColor = theme.inkPrimary,
+                        valueStyle = MaterialTheme.typography.titleLarge,
+                    )
+                    StatTile(
+                        label = "流水",
+                        value = state.activeTransactions.size.toString(),
+                        modifier = Modifier.weight(1f),
+                        containerColor = theme.securityTileBg,
+                        labelColor = theme.textSecondary,
+                        valueColor = theme.inkPrimary,
+                        valueStyle = MaterialTheme.typography.titleLarge,
+                    )
+                    StatTile(
+                        label = "持仓",
+                        value = state.snapshot.holdings.size.toString(),
+                        modifier = Modifier.weight(1f),
+                        containerColor = theme.securityTileBg,
+                        labelColor = theme.textSecondary,
+                        valueColor = theme.inkPrimary,
+                        valueStyle = MaterialTheme.typography.titleLarge,
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                PrimaryActionButton(
-                    text = "授权本机文件访问（小米 / OPPO / vivo 推荐）",
-                    onClick = safActions.requestFileAccessPermission,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !safActions.hasFileAccessPermission,
-                )
-                Spacer(Modifier.height(8.dp))
-                InfoBanner(
-                    text = "也可以在微信、QQ 或手机文件管理中选择文件 →「分享 / 用其他应用打开」→「投资组合管家」一键导入，无需额外权限。",
-                    color = theme.primary,
-                )
-                Spacer(Modifier.height(8.dp))
-                SecondaryActionButton(
-                    text = "系统文件选择器（备选）",
-                    onClick = safActions.openWithSystemPicker,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "本机文件读取权限仅用于兼容部分国产机通过 file:// 传入的文件；不授予时仍可通过系统选择器与分享导入。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.textMuted,
-                    lineHeight = 16.sp,
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(theme.securityTileBg)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("设备 ID", style = MaterialTheme.typography.labelSmall, color = theme.textSecondary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = state.snapshot.syncMeta.deviceId.ifBlank { "—" },
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = theme.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
+        // ---- 外观与显示密度 ----
         item(key = "settings-theme") {
-            SectionCard(
-                title = "外观主题",
-                subtitle = "四套 Budget.app 配色 · 亮 / 暗色自动适配",
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LedgerThemePreset.entries.toList().chunked(2).forEach { rowPresets ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            rowPresets.forEach { preset ->
-                                val preview = ledgerThemeTokens(preset, theme.isDark)
-                                ThemePresetCard(
-                                    preset = preset,
-                                    accent = preview.accent,
-                                    primary = preview.primary,
-                                    selected = preset.id == state.snapshot.syncMeta.themeId,
-                                    onClick = { onSelectTheme(preset.id) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = theme.hairline)
-                Text(
-                    text = "显示密度",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = theme.inkPrimary,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "通过间距与字号 Token 控制紧凑度，同时保持所有图标热区 ≥40dp",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = theme.textMuted,
-                )
-                Spacer(Modifier.height(8.dp))
-                val currentDensity = UiDensity.fromId(state.snapshot.syncMeta.uiDensity)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    UiDensity.entries.forEach { density ->
-                        val selected = density == currentDensity
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .border(
-                                    width = if (selected) 1.5.dp else 1.dp,
-                                    color = if (selected) theme.primary else theme.hairline,
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                                .clickable { onSelectUiDensity(density.id) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) theme.barBg.copy(alpha = 0.7f) else theme.trackGray.copy(alpha = 0.45f),
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = density.label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) theme.primary else theme.inkPrimary,
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GroupSectionLabel("外观与体验")
+                SectionCard(contentPadding = PaddingValues(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LedgerThemePreset.entries.toList().chunked(2).forEach { rowPresets ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                rowPresets.forEach { preset ->
+                                    val preview = ledgerThemeTokens(preset, theme.isDark)
+                                    ThemePresetCard(
+                                        preset = preset,
+                                        accent = preview.accent,
+                                        primary = preview.primary,
+                                        selected = preset.id == state.snapshot.syncMeta.themeId,
+                                        onClick = { onSelectTheme(preset.id) },
                                         modifier = Modifier.weight(1f),
                                     )
-                                    RadioButton(
-                                        selected = selected,
-                                        onClick = { onSelectUiDensity(density.id) },
-                                        modifier = Modifier.size(20.dp),
-                                    )
                                 }
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = density.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = theme.textMuted,
-                                )
+                                if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
                             }
                         }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = theme.hairline)
+                    val currentDensity = UiDensity.fromId(state.snapshot.syncMeta.uiDensity)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "显示密度",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.inkPrimary,
+                            )
+                            Text(
+                                text = currentDensity.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = theme.textMuted,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        LedgerSegmentedControl(
+                            options = UiDensity.entries,
+                            selected = currentDensity,
+                            labelOf = { it.label },
+                            onSelect = { onSelectUiDensity(it.id) },
+                            modifier = Modifier.width(136.dp),
+                        )
                     }
                 }
             }
         }
 
-        item(key = "settings-budget-xlsx") {
-            SectionCard(
-                title = "iOS 记账本（Budget.xlsx）数据迁移",
-                subtitle = "原生解析 iOS 记账本导出的 .xlsx（com.budget.portable-xlsx）；无需联网与额外依赖",
-            ) {
-                ActionRow(
-                    title = "导入 Budget.xlsx",
-                    description = "支持多账本、账户是否计入总资产、退款/报销负金额、互相转账、单边转账、余额调整与手续费；完成后弹窗展示迁移报告",
-                    buttonLabel = "导入 Budget.xlsx",
-                    onClick = { showXlsxImportOptions = true },
-                )
-            }
-        }
-
-        item(key = "settings-lan-sync") {
-            SectionCard(
-                title = "局域网扫码同步（Mac ↔ Android）",
-                subtitle = "同一 Wi-Fi 下扫描 Mac 端二维码，支持双向全量覆盖投资资产数据",
-            ) {
-                ActionRow(
-                    title = "扫码同步投资资产",
-                    description = "仅覆盖标的、持仓、策略分组、行情、汇率与股息；覆盖前先摘要确认并自动备份，保留本机资金/信用/应收/应付账户与记账流水",
-                    buttonLabel = "扫码同步",
-                    onClick = onOpenLanSync,
-                )
-            }
-        }
-
-        item(key = "settings-json") {
-            SectionCard(
-                title = "PortfolioManager Schema v11 互通",
-                subtitle = "10 张资产与策略分组表 + ledger_extension 账本扩展（账户、分类、流水）",
-            ) {
-                ActionRow(
-                    title = "导出 PortfolioManager 兼容 JSON",
-                    description = "含 assets、holdings、snapshots、income_periods、quarterly_reports、fx_rates、quotes 与 ledger_extension",
-                    buttonLabel = "导出 JSON",
-                    onClick = safActions.exportBackupJson,
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = theme.hairline)
-                ActionRow(
-                    title = "导入 PortfolioManager / 完整 JSON",
-                    description = "先选择合并或清空方式，再通过系统文件选择器挑选 JSON；解析成功后才开启写入事务",
-                    buttonLabel = "导入 JSON",
-                    onClick = { showImportJsonOptions = true },
-                )
-            }
-        }
-
-        item(key = "settings-csv") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionCard(
-                    title = "手机账单 · CSV 导出与导入",
-                    subtitle = "UTF-8 BOM，Excel 兼容；支持微信支付、支付宝与本应用格式",
-                ) {
-                    ActionRow(
-                        title = "导出收支流水 CSV",
-                        description = "列：日期、类型、分类、账户、转入账户、金额、币种、转入金额、转入币种、关联证券、标签、备注、UUID、二级子分类",
-                        buttonLabel = "导出流水",
-                        onClick = safActions.exportTransactionsCsv,
+        // ---- 数据同步与迁移（现代分组列表，告别全宽大按钮墙） ----
+        item(key = "settings-sync-and-migration") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GroupSectionLabel("数据同步与备份")
+                SectionCard(contentPadding = PaddingValues(0.dp)) {
+                    SettingsListRow(
+                        title = "局域网扫码同步",
+                        subtitle = "与 Mac 端同 Wi-Fi 互传投资持仓、策略分组与行情",
+                        iconTint = theme.primary,
+                        leading = {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                        },
+                        trailing = {
+                            Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null, tint = theme.textMuted, modifier = Modifier.size(19.dp))
+                        },
+                        onClick = onOpenLanSync,
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = theme.hairline)
-                    ActionRow(
-                        title = "导出证券持仓 CSV",
-                        description = "列：代码、名称、市场、资金池、币种、持仓数量、总成本、最新价、市值(原币)、市值(折CNY)、未实现利得(折CNY)、更新日期",
-                        buttonLabel = "导出持仓",
-                        onClick = safActions.exportHoldingsCsv,
+                    InsetRowDivider()
+                    SettingsListRow(
+                        title = "导入 iOS 记账本（Budget.xlsx）",
+                        subtitle = "支持多账本、转账、退款与手续费无损迁移",
+                        iconTint = theme.income,
+                        leading = {
+                            Icon(Icons.Filled.List, contentDescription = null, tint = theme.income, modifier = Modifier.size(18.dp))
+                        },
+                        trailing = {
+                            Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null, tint = theme.textMuted, modifier = Modifier.size(19.dp))
+                        },
+                        onClick = { showXlsxImportOptions = true },
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = theme.hairline)
-                    ActionRow(
-                        title = "导入账单 CSV（微信 / 支付宝 / 本应用）",
-                        description = "自动识别账单格式与 UTF-8 / GB18030 编码；按 UUID 或等价字段去重，完成后弹窗展示结果",
-                        buttonLabel = "导入 CSV",
-                        onClick = { showCsvAccountPicker = true },
+                    InsetRowDivider()
+                    SettingsListRow(
+                        title = "完整备份 JSON（Schema v12）",
+                        subtitle = "导出或恢复全部证券资产、每日净值快照、策略分组与账本流水",
+                        iconTint = theme.primary,
+                        leading = {
+                            Icon(Icons.Filled.Share, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                        },
+                        trailing = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SettingsActionChip("导出", onClick = safActions.exportBackupJson)
+                                SettingsActionChip("导入", primary = true, onClick = { showImportJsonOptions = true })
+                            }
+                        },
                     )
+                    InsetRowDivider()
+                    SettingsListRow(
+                        title = "账单与持仓 CSV",
+                        subtitle = "兼容微信、支付宝与 Excel（UTF-8 BOM）",
+                        iconTint = theme.warning,
+                        leading = {
+                            Icon(Icons.Filled.Build, contentDescription = null, tint = theme.warning, modifier = Modifier.size(18.dp))
+                        },
+                        trailing = {
+                            SettingsActionChip("导入", primary = true, onClick = { showCsvAccountPicker = true })
+                        },
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 60.dp, end = 14.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SettingsActionChip("导出流水 CSV", onClick = safActions.exportTransactionsCsv)
+                        SettingsActionChip("导出持仓 CSV", onClick = safActions.exportHoldingsCsv)
+                    }
                 }
                 if (accounts.isEmpty()) {
                     InfoBanner(text = "当前没有可用账户：请先在「账户」页新建账户，再进行 CSV 账单导入。", color = theme.expense)
@@ -363,48 +345,155 @@ fun SettingsScreen(
             }
         }
 
+        // ---- 多币种与汇率 ----
         item(key = "settings-currency") {
-            SectionCard(
-                title = "多币种与汇率",
-                subtitle = "当前展示币种 ${state.displayCurrency} · 内置离线参考汇率，可在汇率管理中覆盖",
-            ) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DefaultCatalog.currencies.forEach { info ->
-                        QuickChip(
-                            label = "${info.code} ${info.displayName}",
-                            selected = info.code == state.displayCurrency,
-                            onClick = { onSetDisplayCurrency(info.code) },
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GroupSectionLabel("多币种与汇率")
+                SectionCard(contentPadding = PaddingValues(14.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        DefaultCatalog.currencies.forEach { info ->
+                            QuickChip(
+                                label = "${info.code} ${info.displayName}",
+                                selected = info.code == state.displayCurrency,
+                                onClick = { onSetDisplayCurrency(info.code) },
+                            )
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = theme.hairline)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "汇率管理",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.inkPrimary,
+                            )
+                            Text(
+                                text = "已保存 ${state.snapshot.fxRates.size} 条兑 CNY 汇率",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = theme.textMuted,
+                            )
+                        }
+                        SettingsActionChip(
+                            label = if (state.syncingMarket) "更新中" else "联网更新",
+                            onClick = { if (!state.syncingMarket) onRefreshFx() },
+                        )
+                        SettingsActionChip(
+                            label = "编辑",
+                            primary = true,
+                            onClick = { showFxDialog = true },
+                        )
+                    }
+                    if (state.missingFxCurrencies.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        InfoBanner(
+                            text = "缺少汇率：${state.missingFxCurrencies.sorted().joinToString("、")}，按 1:1 估算",
+                            color = theme.warning,
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("汇率管理", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = theme.inkPrimary)
-                        Text("1 单位外币 = ? CNY；已保存 ${state.snapshot.fxRates.size} 条汇率", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
-                    }
-                    SecondaryActionButton(
-                        text = if (state.syncingMarket) "更新中" else "联网更新",
-                        onClick = { if (!state.syncingMarket) onRefreshFx() },
+            }
+        }
+
+        // ---- 文件权限与外部导入 ----
+        item(key = "settings-file-access") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GroupSectionLabel("文件权限与导入")
+                SectionCard(contentPadding = PaddingValues(0.dp)) {
+                    SettingsListRow(
+                        title = "本机文件读取权限",
+                        subtitle = if (safActions.hasFileAccessPermission) {
+                            "已授权 · 支持国产机 file:// 分享直导"
+                        } else {
+                            "未授权 · 微信/QQ 分享直导与系统选择器仍可用"
+                        },
+                        trailing = {
+                            if (safActions.hasFileAccessPermission) {
+                                Pill(text = "已授权", color = theme.income)
+                            } else {
+                                SettingsActionChip("去授权", primary = true, onClick = safActions.requestFileAccessPermission)
+                            }
+                        },
                     )
-                    SecondaryActionButton(text = "管理", onClick = { showFxDialog = true })
+                    InsetRowDivider()
+                    SettingsListRow(
+                        title = "系统文件选择器（备选）",
+                        subtitle = "直接挑选 JSON / Budget.xlsx / 账单 CSV 导入",
+                        trailing = {
+                            Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null, tint = theme.textMuted, modifier = Modifier.size(19.dp))
+                        },
+                        onClick = safActions.openWithSystemPicker,
+                    )
                 }
-                if (state.missingFxCurrencies.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    InfoBanner(text = "缺少汇率：${state.missingFxCurrencies.sorted().joinToString("、")}，按 1:1 估算", color = theme.warning)
+            }
+        }
+
+        // ---- 关于与更新 ----
+        item(key = "settings-about-update") {
+            val upd = state.updateState
+            val subtitle = when {
+                upd.checking -> "正在检查新版本…"
+                upd.available && upd.latestTag != null -> "发现新版本 ${upd.latestTag}（点按前往下载页）"
+                upd.errorMessage != null -> "检查失败：${upd.errorMessage}（点按重试）"
+                upd.latestTag != null -> "已是最新版本（当前 v${BuildConfig.VERSION_NAME}）"
+                else -> "当前版本 v${BuildConfig.VERSION_NAME} · 点按检查更新"
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GroupSectionLabel("关于与更新")
+                SectionCard(contentPadding = PaddingValues(0.dp)) {
+                    SettingsListRow(
+                        title = "检查应用更新",
+                        subtitle = subtitle,
+                        iconTint = if (upd.available) theme.expense else theme.primary,
+                        leading = {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = null,
+                                tint = if (upd.available) theme.expense else theme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailing = {
+                            if (upd.available && upd.latestTag != null) {
+                                Pill(text = upd.latestTag, color = theme.expense)
+                            } else {
+                                Icon(
+                                    Icons.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = theme.textMuted,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        },
+                        onClick = {
+                            val url = upd.releaseUrl
+                            if (upd.available && !url.isNullOrBlank()) {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
+                            } else if (!upd.checking) {
+                                onCheckUpdate()
+                            }
+                        },
+                    )
                 }
             }
         }
 
         item(key = "settings-footnote") {
             Text(
-                text = "账本与持仓文件仅在本机处理；联网权限仅用于按需从公开数据源获取证券最新价与汇率。导入前建议保留一份完整备份。",
+                text = "所有数据仅存本机，建议定期导出 JSON 备份。",
                 style = MaterialTheme.typography.labelSmall,
                 color = theme.textMuted,
+                modifier = Modifier.padding(horizontal = 6.dp),
             )
         }
     }
@@ -590,24 +679,30 @@ fun XlsxImportReportDialog(report: XlsxImportReport, onDismiss: () -> Unit) {
     }
 }
 
+/** 设置页行尾紧凑操作胶囊：主操作实心高亮，次操作浅色描边。 */
 @Composable
-private fun ActionRow(
-    title: String,
-    description: String,
-    buttonLabel: String,
+private fun SettingsActionChip(
+    label: String,
+    primary: Boolean = false,
     onClick: () -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = theme.inkPrimary)
-        Spacer(Modifier.height(3.dp))
-        Text(description, style = MaterialTheme.typography.bodySmall, color = theme.textMuted, lineHeight = 17.sp)
-        Spacer(Modifier.height(10.dp))
-        SecondaryActionButton(
-            text = buttonLabel,
-            onClick = onClick,
-            modifier = Modifier.fillMaxWidth(),
-            containerColor = theme.barBg.copy(alpha = 0.72f),
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(50),
+        color = if (primary) theme.primary else theme.barBg,
+        border = if (primary) null else BorderStroke(1.dp, theme.hairline),
+        shadowElevation = 0.dp,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (primary) Color.White else theme.primary,
+            maxLines = 1,
         )
     }
 }

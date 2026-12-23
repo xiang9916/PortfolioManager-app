@@ -116,142 +116,167 @@ internal fun AccountsInvestCard(
                 .padding(horizontal = spacing.cardPaddingHorizontal, vertical = spacing.cardPaddingVertical),
         ) {
             // 总成本 & 未实现资本利得（跟随展示币种折算）
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = theme.trackGray.copy(alpha = if (theme.isDark) 0.55f else 0.65f),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(theme.trackGray.copy(alpha = if (theme.isDark) 0.50f else 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("总成本", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (masked) "****" else state.displayMoney(costTotal),
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = theme.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("总成本", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = if (masked) "****" else state.displayMoney(costTotal),
-                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = theme.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1.25f), horizontalAlignment = Alignment.End) {
-                        Text("未实现资本利得", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
-                        Spacer(Modifier.height(2.dp))
-                        val pnlColor = if (pnl >= 0.0) theme.income else theme.expense
-                        Text(
-                            text = if (masked) {
-                                "****"
-                            } else {
-                                buildString {
-                                    append(state.displayMoney(pnl, signed = true))
-                                    if (pnlRatio != null) append(" (${formatPercent(pnlRatio)})")
-                                }
-                            },
-                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = pnlColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                        .width(1.dp)
+                        .height(26.dp)
+                        .background(theme.hairline),
+                )
+                Column(modifier = Modifier.weight(1.25f), horizontalAlignment = Alignment.End) {
+                    Text("未实现资本利得", style = MaterialTheme.typography.labelSmall, color = theme.textMuted)
+                    Spacer(Modifier.height(2.dp))
+                    val pnlColor = if (pnl >= 0.0) theme.income else theme.expense
+                    Text(
+                        text = if (masked) {
+                            "****"
+                        } else {
+                            buildString {
+                                append(state.displayMoney(pnl, signed = true))
+                                if (pnlRatio != null) append(" (${formatPercent(pnlRatio)})")
+                            }
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = pnlColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             Spacer(Modifier.height(10.dp))
-            val shareText = if (poolTotal > 0.0) {
-                "境内 ${formatPercent(domesticShare * 100.0, 0, signed = false)} · 境外 ${formatPercent((1.0 - domesticShare) * 100.0, 0, signed = false)}"
-            } else {
-                "境内 0% · 境外 0%"
-            }
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("资金池占比", style = MaterialTheme.typography.labelSmall, color = theme.textMuted, modifier = Modifier.weight(1f))
-                Text(shareText, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = theme.textMuted)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(50)).background(theme.primary))
+                    Text(
+                        text = if (poolTotal > 0.0) "境内 ${formatPercent(domesticShare * 100.0, 0, signed = false)}" else "境内 0%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = theme.textSecondary,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(50)).background(theme.accent))
+                    Text(
+                        text = if (poolTotal > 0.0) "境外 ${formatPercent((1.0 - domesticShare) * 100.0, 0, signed = false)}" else "境外 0%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = theme.textSecondary,
+                    )
+                }
+                Text(
+                    text = "${sortedPositions.size} 只标的",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = theme.textMuted,
+                )
             }
             Spacer(Modifier.height(5.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
+                    .height(5.dp)
                     .clip(RoundedCornerShape(50))
                     .background(theme.trackGray),
             ) {
-                if (poolTotal > 0.0 && domesticShare > 0.0) {
-                    Box(modifier = Modifier.fillMaxWidth(domesticShare.toFloat()).height(6.dp).background(theme.primary))
+                val domWeight = domesticShare.toFloat().coerceIn(0f, 1f)
+                val ovsWeight = (1f - domWeight).coerceIn(0f, 1f)
+                if (poolTotal > 0.0 && domWeight > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .weight(domWeight.coerceAtLeast(0.01f))
+                            .height(5.dp)
+                            .background(theme.primary),
+                    )
                 }
-                if (poolTotal > 0.0 && domesticShare < 1.0) {
-                    Box(modifier = Modifier.fillMaxWidth(1f).height(6.dp).background(theme.accent))
+                if (poolTotal > 0.0 && domWeight > 0f && ovsWeight > 0f) {
+                    Spacer(Modifier.width(2.dp))
+                }
+                if (poolTotal > 0.0 && ovsWeight > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .weight(ovsWeight.coerceAtLeast(0.01f))
+                            .height(5.dp)
+                            .background(theme.accent),
+                    )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            // 三视图胶囊切换
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(50),
-                color = theme.trackGray,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    InvestViewMode.entries.forEach { mode ->
-                        val selected = investViewMode == mode
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onChangeViewMode(mode) },
-                            shape = RoundedCornerShape(50),
-                            color = if (selected) theme.primary else Color.Transparent,
-                        ) {
-                            Text(
-                                text = mode.label,
-                                modifier = Modifier.padding(vertical = 6.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) theme.heroOnSurface else theme.textSecondary,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                            )
-                        }
+            Spacer(Modifier.height(12.dp))
+            // 统一现代分段控制器
+            LedgerSegmentedControl(
+                options = InvestViewMode.entries,
+                selected = investViewMode,
+                labelOf = { mode ->
+                    when (mode) {
+                        InvestViewMode.BY_STRATEGY -> "策略分组"
+                        InvestViewMode.BY_MARKET -> "地区市场"
+                        InvestViewMode.FLAT -> "全部平铺"
                     }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            // 操作行
+                },
+                onSelect = onChangeViewMode,
+            )
+            Spacer(Modifier.height(10.dp))
+            // 紧凑操作工具栏
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (investViewMode == InvestViewMode.BY_STRATEGY) {
-                    Row(
+                    Surface(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenGroupManager)
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onOpenGroupManager),
+                        shape = RoundedCornerShape(50),
+                        color = theme.subtleTagBg,
                     ) {
-                        Icon(Icons.Filled.Menu, contentDescription = null, tint = theme.textSecondary, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text("分组管理", style = MaterialTheme.typography.labelSmall, color = theme.textSecondary)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Menu, contentDescription = null, tint = theme.textSecondary, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("分组", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = theme.textSecondary)
+                        }
                     }
-                    Row(
+                    Surface(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenStrategyAssign)
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onOpenStrategyAssign),
+                        shape = RoundedCornerShape(50),
+                        color = theme.subtleTagBg,
                     ) {
-                        Icon(Icons.Filled.Settings, contentDescription = null, tint = theme.textSecondary, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text("策略配置", style = MaterialTheme.typography.labelSmall, color = theme.textSecondary)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Settings, contentDescription = null, tint = theme.textSecondary, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("归组", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = theme.textSecondary)
+                        }
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -288,104 +313,96 @@ internal fun AccountsInvestCard(
                     val cnt = assetCountByGroup[grp.id] ?: 0
                     !(grp.isDefault && cnt == 0)
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     if (visibleGroups.isEmpty() && sortedPositions.isEmpty()) {
                         EmptyHint("暂无证券持仓，点击「+ 持仓」录入或新建策略分组。")
                     } else {
-                        visibleGroups.forEach { grp ->
+                        visibleGroups.forEachIndexed { grpIdx, grp ->
+                            if (grpIdx > 0) FullRowDivider()
                             val groupPositions = sortedPositions.filter {
                                 it.strategyGroupId.ifBlank { StrategyGroup.DEFAULT_ID } == grp.id
                             }
                             val groupVal = groupPositions.sumOf { it.marketValueCny }
                             val groupShare = if (totalInvestCny > 0.0) groupVal / totalInvestCny * 100.0 else 0.0
                             val isGroupExpanded = collapsedStrategyGroups[grp.id] != true
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = theme.surface,
-                                border = BorderStroke(1.dp, theme.hairline),
+                            // 扁平化现代分组头：彻底消除多层卡片套娃
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(theme.trackGray.copy(alpha = if (theme.isDark) 0.32f else 0.42f))
+                                    .clickable { collapsedStrategyGroups[grp.id] = isGroupExpanded }
+                                    .padding(horizontal = spacing.cardPaddingHorizontal, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(theme.trackGray.copy(alpha = 0.55f))
-                                            .clickable { collapsedStrategyGroups[grp.id] = isGroupExpanded }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        StrategyGroupBadge(iconKey = grp.icon, sizeDp = 26)
-                                        Spacer(Modifier.width(8.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "【${grp.name}】（${groupPositions.size}个资产）",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = theme.inkPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Spacer(Modifier.height(1.dp))
-                                            Text(
-                                                text = if (masked) {
-                                                    "市值 **** · 占比 ****"
-                                                } else {
-                                                    "市值 ${state.displayMoney(groupVal)} · 占比 ${formatPercent(groupShare, 2, signed = false)}"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                color = theme.textMuted,
-                                            )
-                                        }
-                                        Icon(
-                                            imageVector = Icons.Filled.KeyboardArrowDown,
-                                            contentDescription = if (isGroupExpanded) "折叠分组" else "展开分组",
-                                            tint = theme.textSecondary,
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .rotate(if (isGroupExpanded) 0f else -90f),
-                                        )
-                                    }
-                                    if (isGroupExpanded) {
-                                        if (groupPositions.isEmpty()) {
-                                            EmptyHint("该策略分组暂无资产，可在「策略配置」中归入。")
-                                        } else {
-                                            ReorderableHoldingList(
-                                                state = state,
-                                                positions = groupPositions,
-                                                missingAssetKeys = valuation.missingAssetKeys,
-                                                masked = masked,
-                                                onClickPosition = onClickPosition,
-                                                onReorder = onReorderGroupPositions,
-                                            )
-                                        }
-                                    }
+                                StrategyGroupBadge(iconKey = grp.icon, sizeDp = 24)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = grp.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                SubtleInlineTag("${groupPositions.size}")
+                                Spacer(Modifier.weight(1f))
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = if (masked) "****" else state.displayMoney(groupVal),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = theme.inkPrimary,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = if (masked) "****" else formatPercent(groupShare, 1, signed = false),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = theme.textMuted,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = if (isGroupExpanded) "折叠分组" else "展开分组",
+                                    tint = theme.textMuted,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .rotate(if (isGroupExpanded) 0f else -90f),
+                                )
+                            }
+                            if (isGroupExpanded) {
+                                if (groupPositions.isEmpty()) {
+                                    EmptyHint("该策略分组暂无资产，可在「归组」中分配。")
+                                } else {
+                                    ReorderableHoldingList(
+                                        state = state,
+                                        positions = groupPositions,
+                                        missingAssetKeys = valuation.missingAssetKeys,
+                                        masked = masked,
+                                        onClickPosition = onClickPosition,
+                                        onReorder = onReorderGroupPositions,
+                                    )
                                 }
                             }
                         }
                     }
-                    Surface(
+                    FullRowDivider()
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenCreateStrategyGroup),
-                        shape = RoundedCornerShape(12.dp),
-                        color = theme.surface,
-                        border = BorderStroke(1.dp, theme.hairline),
+                            .clickable(onClick = onOpenCreateStrategyGroup)
+                            .padding(vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = "+ 新建策略分组",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = theme.primary,
-                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -441,93 +458,106 @@ internal fun ReorderableHoldingList(
     val theme = LocalLedgerTheme.current
     val haptic = LocalHapticFeedback.current
     val fallbackHeightPx = with(LocalDensity.current) { 58.dp.toPx() }
+    val dividerHeightPx = with(LocalDensity.current) { 0.5.dp.toPx() }
     val items = remember { mutableStateListOf<PositionValuation>() }
     val itemHeights = remember { mutableStateMapOf<String, Int>() }
-    LaunchedEffect(positions) {
-        items.clear()
-        items.addAll(positions)
-    }
     var draggingKey by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(positions) {
+        if (draggingKey == null) {
+            items.clear()
+            items.addAll(positions)
+        }
+    }
     val canReorder = items.size > 1
 
     Column(modifier = Modifier.fillMaxWidth()) {
         items.forEachIndexed { index, position ->
-            if (index > 0) InsetRowDivider()
-            val isDragging = draggingKey == position.assetKey
-            val scale by animateFloatAsState(
-                targetValue = if (isDragging) 1.015f else 1f,
-                animationSpec = tween(140),
-                label = "holding_drag_scale",
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onSizeChanged { size -> if (size.height > 0) itemHeights[position.assetKey] = size.height }
-                    .zIndex(if (isDragging) 10f else 0f)
-                    .graphicsLayer {
-                        translationY = if (isDragging) dragOffsetY else 0f
-                        scaleX = scale
-                        scaleY = scale
-                        shadowElevation = if (isDragging) 12f else 0f
-                    }
-                    .clip(RoundedCornerShape(if (isDragging) 12.dp else 0.dp))
-                    .background(if (isDragging) theme.barBg.copy(alpha = 0.85f) else Color.Transparent)
-                    .then(
-                        if (canReorder) {
-                            Modifier.pointerInput(position.assetKey) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        draggingKey = position.assetKey
-                                        dragOffsetY = 0f
-                                    },
-                                    onDragEnd = {
-                                        draggingKey = null
-                                        dragOffsetY = 0f
-                                        onReorder(items.map { it.assetKey })
-                                    },
-                                    onDragCancel = {
-                                        draggingKey = null
-                                        dragOffsetY = 0f
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        dragOffsetY += dragAmount.y
-                                        val cur = items.indexOfFirst { it.assetKey == position.assetKey }
-                                        if (cur >= 0) {
-                                            if (cur < items.lastIndex) {
-                                                val nextHeight = (itemHeights[items[cur + 1].assetKey] ?: fallbackHeightPx.toInt()).toFloat()
-                                                if (dragOffsetY > nextHeight * 0.55f) {
-                                                    val moved = items.removeAt(cur)
-                                                    items.add(cur + 1, moved)
-                                                    dragOffsetY -= nextHeight
-                                                }
-                                            }
-                                            if (cur > 0) {
-                                                val prevHeight = (itemHeights[items[cur - 1].assetKey] ?: fallbackHeightPx.toInt()).toFloat()
-                                                if (dragOffsetY < -prevHeight * 0.55f) {
-                                                    val moved = items.removeAt(cur)
-                                                    items.add(cur - 1, moved)
-                                                    dragOffsetY += prevHeight
-                                                }
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                HoldingRow(
-                    state = state,
-                    position = position,
-                    missingAsset = position.assetKey in missingAssetKeys,
-                    masked = masked,
-                    onClick = { if (draggingKey == null) onClickPosition(position) },
+            androidx.compose.runtime.key(position.assetKey) {
+                val isDragging = draggingKey == position.assetKey
+                val scale by animateFloatAsState(
+                    targetValue = if (isDragging) 1.015f else 1f,
+                    animationSpec = tween(140),
+                    label = "holding_drag_scale",
                 )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (index > 0) InsetRowDivider()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { size -> if (size.height > 0) itemHeights[position.assetKey] = size.height }
+                            .zIndex(if (isDragging) 10f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragOffsetY else 0f
+                                scaleX = scale
+                                scaleY = scale
+                                shadowElevation = if (isDragging) 12f else 0f
+                            }
+                            .clip(RoundedCornerShape(if (isDragging) 12.dp else 0.dp))
+                            .background(if (isDragging) theme.barBg.copy(alpha = 0.85f) else Color.Transparent)
+                            .then(
+                                if (canReorder) {
+                                    Modifier.pointerInput(position.assetKey) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                draggingKey = position.assetKey
+                                                dragOffsetY = 0f
+                                            },
+                                            onDragEnd = {
+                                                draggingKey = null
+                                                dragOffsetY = 0f
+                                                onReorder(items.map { it.assetKey })
+                                            },
+                                            onDragCancel = {
+                                                draggingKey = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetY += dragAmount.y
+                                                var cur = items.indexOfFirst { it.assetKey == position.assetKey }
+                                                while (cur >= 0) {
+                                                    var swapped = false
+                                                    if (cur < items.lastIndex) {
+                                                        val nextStep = (itemHeights[items[cur + 1].assetKey] ?: fallbackHeightPx.toInt()).toFloat() + dividerHeightPx
+                                                        if (dragOffsetY > nextStep * 0.55f) {
+                                                            val moved = items.removeAt(cur)
+                                                            items.add(cur + 1, moved)
+                                                            dragOffsetY -= nextStep
+                                                            cur += 1
+                                                            swapped = true
+                                                        }
+                                                    }
+                                                    if (!swapped && cur > 0) {
+                                                        val prevStep = (itemHeights[items[cur - 1].assetKey] ?: fallbackHeightPx.toInt()).toFloat() + dividerHeightPx
+                                                        if (dragOffsetY < -prevStep * 0.55f) {
+                                                            val moved = items.removeAt(cur)
+                                                            items.add(cur - 1, moved)
+                                                            dragOffsetY += prevStep
+                                                            cur -= 1
+                                                            swapped = true
+                                                        }
+                                                    }
+                                                    if (!swapped) break
+                                                }
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        HoldingRow(
+                            state = state,
+                            position = position,
+                            missingAsset = position.assetKey in missingAssetKeys,
+                            masked = masked,
+                            onClick = { if (draggingKey == null) onClickPosition(position) },
+                        )
+                    }
+                }
             }
         }
     }

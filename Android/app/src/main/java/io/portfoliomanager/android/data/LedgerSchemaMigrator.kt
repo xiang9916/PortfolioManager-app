@@ -19,6 +19,38 @@ internal object LedgerSchemaMigrator {
         )
     """
 
+    const val PRICES_TABLE = """
+        CREATE TABLE IF NOT EXISTS prices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            asset_key TEXT NOT NULL,
+            date TEXT NOT NULL,
+            close REAL NOT NULL,
+            raw_close REAL,
+            currency TEXT NOT NULL,
+            UNIQUE(asset_key, date)
+        )
+    """
+
+    const val DAILY_NAV_SNAPSHOTS_TABLE = """
+        CREATE TABLE IF NOT EXISTS daily_nav_snapshots (
+            date TEXT PRIMARY KEY,
+            invest_market_value REAL NOT NULL,
+            invest_cost REAL NOT NULL,
+            invest_unrealized_gain REAL NOT NULL,
+            domestic_value REAL NOT NULL DEFAULT 0,
+            overseas_value REAL NOT NULL DEFAULT 0,
+            strategy_breakdown_json TEXT NOT NULL DEFAULT '[]',
+            holdings_baseline_json TEXT NOT NULL DEFAULT '[]',
+            net_worth REAL,
+            total_assets REAL,
+            total_liabilities REAL,
+            cash_value REAL,
+            credit_debt REAL,
+            receivable_value REAL,
+            payable_debt REAL
+        )
+    """
+
     fun migrateToV4(port: SchemaMigrationPort) {
         port.execSql(STRATEGY_GROUPS_TABLE)
         addColumnIfMissing(port, "ledger_accounts", "note", "TEXT NOT NULL DEFAULT ''")
@@ -35,6 +67,12 @@ internal object LedgerSchemaMigrator {
                     "OR strategy_group_id NOT IN (SELECT id FROM strategy_groups)",
             )
         }
+    }
+
+    /** v4 -> v5：历史日线 prices 与每日净值快照（投资/策略/基线 + Android 账本列）；幂等。 */
+    fun migrateToV5(port: SchemaMigrationPort) {
+        port.execSql(PRICES_TABLE)
+        port.execSql(DAILY_NAV_SNAPSHOTS_TABLE)
     }
 
     private fun addColumnIfMissing(port: SchemaMigrationPort, table: String, column: String, definition: String) {

@@ -1,6 +1,6 @@
 /// Central schema version. Bump on every breaking change; migrations bring old DBs forward.
 public enum Schema {
-    public static let version: Int = 11
+    public static let version: Int = 12
 
     /// Ordered migrations: apply each version's statements in sequence to bring an
     /// existing DB forward (capability 3: forward compatibility). Version 1 = initial schema.
@@ -285,6 +285,22 @@ public enum Schema {
         "ALTER TABLE assets ADD COLUMN strategy_group_id TEXT NOT NULL DEFAULT 'default';",
         // 存量行 / 历史脏数据统一兜底到默认分组（幂等）。
         "UPDATE assets SET strategy_group_id = 'default' WHERE strategy_group_id IS NULL OR strategy_group_id = '' OR strategy_group_id NOT IN (SELECT id FROM strategy_groups);",
+        ]),
+        (12, [
+        // 每日净值快照（ADR 0016）：人民币绝对金额口径，投资层 + 策略层 + 反算用持仓基线。
+        // 策略明细 / 持仓基线以 JSON 文本存储；旧库升级只建新表，不动其他表。
+        """
+        CREATE TABLE IF NOT EXISTS daily_nav_snapshots (
+          date TEXT PRIMARY KEY,
+          invest_market_value REAL NOT NULL,
+          invest_cost REAL NOT NULL,
+          invest_unrealized_gain REAL NOT NULL,
+          domestic_value REAL NOT NULL DEFAULT 0,
+          overseas_value REAL NOT NULL DEFAULT 0,
+          strategy_breakdown_json TEXT NOT NULL DEFAULT '[]',
+          holdings_baseline_json TEXT NOT NULL DEFAULT '[]'
+        );
+        """,
         ]),
     ]
 }

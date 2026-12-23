@@ -3,9 +3,11 @@ package io.portfoliomanager.android.data
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.Asset
 import io.portfoliomanager.android.domain.Category
+import io.portfoliomanager.android.domain.DailyNavSnapshot
 import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.LedgerTransaction
+import io.portfoliomanager.android.domain.PricePoint
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.StrategyGroup
 
@@ -24,12 +26,26 @@ interface LedgerStore {
     fun deleteSecurityHolding(assetKey: String): Int
     fun upsertQuote(quote: Quote): Long
     fun upsertFxRate(rate: FxRate): Long
+    /** 批量写入历史日线（prices 表，UNIQUE(asset_key, date) 覆盖）。 */
+    fun upsertPrices(points: List<PricePoint>) {}
+    /** 记录/反算每日净值快照并返回按日期升序的全部快照；today < 2027-01-01 时不写入。 */
+    fun recordAndBackfillDailyNav(today: String): List<DailyNavSnapshot> = loadSnapshot().dailyNavSnapshots
     /** 单个事务内批量写入行情、汇率，并按规则补齐资产名称；返回写入或更新的条目数。 */
     fun applyMarketSync(
         quotes: List<Quote>,
         fxRates: List<FxRate>,
         assetNames: Map<String, String> = emptyMap(),
     ): Int
+    /** 行情刷新落库：额外写入抓到的历史日线，并按最新价兜底写入当日价格。 */
+    fun applyMarketSyncWithPrices(
+        quotes: List<Quote>,
+        fxRates: List<FxRate>,
+        assetNames: Map<String, String> = emptyMap(),
+        prices: List<PricePoint> = emptyList(),
+    ): Int {
+        if (prices.isNotEmpty()) upsertPrices(prices)
+        return applyMarketSync(quotes, fxRates, assetNames)
+    }
     fun exportBackupJson(): String
     fun importBackupJson(
         jsonText: String,

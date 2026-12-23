@@ -112,15 +112,16 @@ internal fun NetWorthHeroCard(
                         TrendLineGlyph(tint = theme.heroOnSurface, size = 18.dp)
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         text = if (masked) "****" else formatTrimMoney(summary.netWorthDisplay, state.displayCurrency),
-                        fontSize = 31.sp,
-                        lineHeight = 36.sp,
+                        fontSize = 33.sp,
+                        lineHeight = 38.sp,
+                        letterSpacing = (-0.8).sp,
                         fontWeight = FontWeight.Bold,
                         color = theme.heroOnSurface,
                         maxLines = 1,
@@ -128,14 +129,14 @@ internal fun NetWorthHeroCard(
                         style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
                     )
                     if (state.displayCurrency != "CNY" && !masked) {
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(4.dp))
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = Color.White.copy(alpha = 0.14f),
                         ) {
                             Text(
                                 text = "≈ ${formatTrimMoney(summary.netWorthCny, "CNY")}",
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = theme.heroOnSurfaceMuted,
                                 maxLines = 1,
@@ -143,11 +144,12 @@ internal fun NetWorthHeroCard(
                         }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    color = Color.White.copy(alpha = if (theme.isDark) 0.08f else 0.11f),
+                    color = Color.White.copy(alpha = if (theme.isDark) 0.09f else 0.12f),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
                 ) {
                     Row(
                         modifier = Modifier
@@ -198,7 +200,7 @@ private fun HeroBottomMetric(
         Spacer(Modifier.height(3.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum", letterSpacing = (-0.2).sp),
             fontWeight = FontWeight.SemiBold,
             color = theme.heroOnSurface,
             maxLines = 1,

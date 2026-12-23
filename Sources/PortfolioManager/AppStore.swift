@@ -159,6 +159,18 @@ public final class AppStore {
     public var errorMessage: String?
     public var lastUpdated: String?
 
+    // 每日净值快照（ADR 0016）
+    public var dailyNavSnapshots: [DailyNavSnapshot] = []
+
+    // 自动检查更新（GitHub 主 / Gitee 备，包含预发布版）
+    public var updateChecking = false
+    public var updateAvailable: UpdateRelease?
+    public var updateLatestTag: String?
+    public var updateLatestSource: UpdateSource?
+    public var updateError: String?
+    @ObservationIgnored private let updateChecker = UpdateChecker()
+    @ObservationIgnored private let updateCache: UpdateCheckCache
+
     /// 「一次优化运行」的编排（Core 的 module）。主运行与新标的测试共用同一个实例，
     /// 因此二者天然互斥（`isBusy`）。
     @ObservationIgnored private let runner: OptimizationRunner
@@ -182,6 +194,7 @@ public final class AppStore {
         self.optimizer = optimizer
         self.runner = OptimizationRunner(driver: optimizer)
         self.env = env
+        self.updateCache = UpdateCheckCache(defaults: env.defaults)
         self.desk = QuarterlyDesk(persistence: QuarterlyDesk.Persistence(
             upsert: { try db.upsertQuarterlyReports($0) },
             remove: { try db.deleteQuarterlyReport(periodEnd: $0) },
@@ -189,6 +202,70 @@ public final class AppStore {
         desk.onPersistFailure = { [weak self] message in
             self?.statusMessage = "保存失败: " + message
         }
+        restoreCachedUpdateState()
+    }
+
+    public var currentAppVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8-alpha.6"
+    }
+
+    private func restoreCachedUpdateState() {
+        guard let cachedTag = updateCache.latestTag else { return }
+        let source = updateCache.latestSource ?? .github
+        updateLatestTag = cachedTag
+        updateLatestSource = source
+        if VersionComparator.compare(currentAppVersion, cachedTag) < 0 {
+            let base = source == .gitee
+                ? "https://gitee.com/xiang9916/PortfolioManager-app/releases/tag/"
+                : "https://github.com/xiang9916/PortfolioManager-app/releases/tag/"
+            if let url = URL(string: base + cachedTag) {
+                updateAvailable = UpdateRelease(tag: cachedTag, source: source, releaseURL: url, name: nil)
+            }
+        } else {
+            updateAvailable = nil
+        }
+    }
+
+    public func checkForUpdates(manual: Bool = true) async {
+        guard !updateChecking else { return }
+        updateChecking = true
+        updateError = nil
+        if manual { statusMessage = "正在检查更新…" }
+        let outcome = await updateChecker.check(currentVersion: currentAppVersion)
+        updateChecking = false
+        switch outcome {
+        case .updateAvailable(let release):
+            updateCache.save(release)
+            updateAvailable = release
+            updateLatestTag = release.tag
+            updateLatestSource = release.source
+            updateError = nil
+            if manual {
+                statusMessage = "发现新版本 \(release.tag)（点击右上角更新图标前往下载）"
+            }
+        case .upToDate(let latestTag, let source):
+            updateCache.save(tag: latestTag, source: source)
+            updateAvailable = nil
+            updateLatestTag = latestTag
+            updateLatestSource = source
+            updateError = nil
+            if manual {
+                statusMessage = "已是最新版本（\(currentAppVersion)）"
+            }
+        case .failed(let message):
+            updateError = message
+            if manual {
+                statusMessage = "检查更新失败：\(message)"
+            }
+        }
+    }
+
+    private func todayISODay() -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: env.now())
     }
 
     /// Bootstrap the store using dev/AppPaths defaults.
@@ -253,6 +330,8 @@ public final class AppStore {
             editor.seed(perspectives)
             fxRates = try db.fetchFxRates()
             desk.replaceAll(try repository.fetchQuarterlyReports())
+            dailyNavSnapshots = (try? DailyNavSnapshotEngine.recordAndBackfill(db: db, today: todayISODay()))
+                ?? (try? db.fetchDailyNavSnapshots()) ?? []
             lastUpdated = DateFormatters.nowISO()
             errorMessage = nil
             statusMessage = nil
@@ -277,6 +356,7 @@ public final class AppStore {
             }
         }
         loadAll()
+        Task { await checkForUpdates(manual: false) }
         await refreshFxRates()
         await refreshPrices()
         await fetchBenchmark()

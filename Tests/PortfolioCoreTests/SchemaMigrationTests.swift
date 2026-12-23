@@ -24,7 +24,7 @@ final class SchemaMigrationTests: XCTestCase {
 
     func testFreshDatabaseIsAtLatestVersionAndRoundTripsPriceColumns() throws {
         let db = try Database(path: path("fresh.db"))
-        XCTAssertEqual(Schema.version, 11)
+        XCTAssertEqual(Schema.version, 12)
         XCTAssertEqual(db.currentSchemaVersion(), Schema.version)
 
         try db.upsertPrices([PricePoint(assetKey: "FICT", date: "2026-10-23", close: 3.0,
@@ -117,7 +117,7 @@ final class SchemaMigrationTests: XCTestCase {
         }
 
         let upgraded = try Database(path: file)
-        XCTAssertEqual(upgraded.currentSchemaVersion(), 11)
+        XCTAssertEqual(upgraded.currentSchemaVersion(), Schema.version)
         let groups = try upgraded.fetchStrategyGroups()
         XCTAssertEqual(groups.map(\.id), ["default"])
         let def = try XCTUnwrap(groups.first)

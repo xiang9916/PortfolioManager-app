@@ -2,6 +2,8 @@
 
 package io.portfoliomanager.android.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,12 +17,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,9 +43,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.portfoliomanager.android.domain.Account
+import io.portfoliomanager.android.domain.AccountType
 import io.portfoliomanager.android.domain.Conversion
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.TxType
@@ -49,7 +58,9 @@ import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
 
-/** 卡片式转账弹窗：转出/转入账户、金额、跨币种到账金额与隐含汇率、日期与备注。 */
+private enum class TransferPickerSlot { FROM, TO }
+
+/** 现代双账户卡片式转账弹窗：转出 ⇄ 转入一键互换 + 弹窗选账户，首屏直达金额与汇率。 */
 @Composable
 fun TransferSheet(
     state: MainUiState,
@@ -59,11 +70,12 @@ fun TransferSheet(
     val theme = LocalLedgerTheme.current
     val accounts = state.activeAccounts
     var fromId by remember {
-        mutableStateOf(accounts.firstOrNull { it.type != io.portfoliomanager.android.domain.AccountType.CREDIT }?.id ?: accounts.firstOrNull()?.id)
+        mutableStateOf(accounts.firstOrNull { it.type != AccountType.CREDIT }?.id ?: accounts.firstOrNull()?.id)
     }
     var toId by remember {
         mutableStateOf(accounts.firstOrNull { it.id != fromId }?.id)
     }
+    var pickingSlot by remember { mutableStateOf<TransferPickerSlot?>(null) }
     var amountText by remember { mutableStateOf("") }
     var toAmountText by remember { mutableStateOf("") }
     var dateText by remember { mutableStateOf(state.todayDate.ifBlank { LocalDate.now().toString() }) }
@@ -171,76 +183,112 @@ fun TransferSheet(
             contentAlignment = Alignment.Center,
         ) {
             Surface(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 700.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 680.dp),
                 shape = RoundedCornerShape(24.dp),
                 color = theme.surface,
                 contentColor = theme.inkPrimary,
                 tonalElevation = 0.dp,
                 shadowElevation = 10.dp,
+                border = BorderStroke(1.dp, theme.hairline),
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("转账", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = theme.inkPrimary)
-                            Text("账户之间划转，不计入收支统计", style = MaterialTheme.typography.bodySmall, color = theme.textMuted)
+                            Text(
+                                text = "账户转账",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.inkPrimary,
+                            )
+                            Text(
+                                text = "账户间资金划转，不计入日常收支统计",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.textMuted,
+                            )
                         }
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Filled.Close, contentDescription = "关闭", tint = theme.textMuted)
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(14.dp))
                     Column(
-                        modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (accounts.size < 2) {
                             InfoBanner(text = "至少需要两个可用账户才能转账，请先在「账户」页新建。", color = theme.expense)
                         }
-                        FieldLabel("转出账户")
-                        TransferAccountList(
-                            accounts = accounts,
-                            selectedId = fromId,
-                            onSelect = { picked ->
-                                fromId = picked.id
-                                if (toId == picked.id) toId = accounts.firstOrNull { it.id != picked.id }?.id
-                                error = null
-                            },
-                        )
-                        FieldLabel("转入账户")
-                        TransferAccountList(
-                            accounts = accounts.filter { it.id != fromId },
-                            selectedId = toId,
-                            onSelect = { picked ->
-                                toId = picked.id
-                                error = null
-                            },
-                        )
+                        // 转出 ⇄ 转入 一体化选择卡
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TransferSlotCard(
+                                label = "转出",
+                                account = fromAccount,
+                                modifier = Modifier.weight(1f),
+                                onClick = { if (accounts.isNotEmpty()) pickingSlot = TransferPickerSlot.FROM },
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(theme.barBg)
+                                    .clickable(enabled = fromId != null && toId != null) {
+                                        val prevFrom = fromId
+                                        fromId = toId
+                                        toId = prevFrom
+                                        toAmountText = ""
+                                        error = null
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                SwapArrowsGlyph(tint = theme.primary, size = 18.dp)
+                            }
+                            TransferSlotCard(
+                                label = "转入",
+                                account = toAccount,
+                                modifier = Modifier.weight(1f),
+                                onClick = { if (accounts.isNotEmpty()) pickingSlot = TransferPickerSlot.TO },
+                            )
+                        }
+
                         LedgerTextField(
                             value = amountText,
                             onValueChange = { amountText = sanitizeDecimalInput(it); error = null },
                             label = "转账金额（${fromAccount?.currency ?: "CNY"}）",
-                            placeholder = "0",
+                            placeholder = "0.00",
                             keyboardType = KeyboardType.Decimal,
                         )
+
                         if (crossCurrency) {
                             LedgerTextField(
                                 value = toAmountText,
                                 onValueChange = { toAmountText = sanitizeDecimalInput(it); error = null },
-                                label = "转入金额（${toAccount?.currency}，留空按隐含汇率）",
-                                placeholder = impliedAmount?.let { plainNumber(it) } ?: "0",
+                                label = "到账金额（${toAccount?.currency}，留空按汇率估算）",
+                                placeholder = impliedAmount?.let { plainNumber(it) } ?: "0.00",
                                 keyboardType = KeyboardType.Decimal,
                             )
-                            Surface(shape = RoundedCornerShape(14.dp), color = theme.barBg) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = theme.barBg,
+                            ) {
                                 Text(
                                     text = buildString {
                                         val fromCode = fromAccount?.currency?.uppercase(Locale.ROOT) ?: ""
                                         val toCode = toAccount?.currency?.uppercase(Locale.ROOT) ?: ""
                                         append("隐含汇率：1 $fromCode ≈ ${effectiveRate?.let { formatRate(it, 6) } ?: "--"} $toCode")
                                         if (toAmountText.isBlank() && impliedConversion?.hasMissingFx == true) {
-                                            append("（缺少汇率，按 1:1 估算）")
+                                            append("（缺汇率按 1:1 估算）")
                                         }
                                         if (toAmountText.isNotBlank()) {
-                                            append("；预计到账 ${formatTrimMoney(effectiveToAmount ?: 0.0, toCode)}")
+                                            append(" · 到账 ${formatTrimMoney(effectiveToAmount ?: 0.0, toCode)}")
                                         }
                                     },
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -249,17 +297,26 @@ fun TransferSheet(
                                 )
                             }
                         }
-                        QuickDateField(value = dateText, onValueChange = { dateText = it; error = null }, label = "转账日期")
+
+                        QuickDateField(
+                            value = dateText,
+                            onValueChange = { dateText = it; error = null },
+                            label = "转账日期",
+                        )
                         LedgerTextField(
                             value = note,
                             onValueChange = { note = it },
                             label = "备注（可选）",
-                            placeholder = "例如：信用卡还款",
+                            placeholder = "例如：信用卡还款、证券入金",
                         )
                         error?.let { message -> InfoBanner(text = message, color = theme.expense) }
                     }
-                    Spacer(Modifier.height(14.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         SecondaryActionButton(
                             text = "取消",
                             onClick = onDismiss,
@@ -277,47 +334,136 @@ fun TransferSheet(
             }
         }
     }
+
+    pickingSlot?.let { slot ->
+        val candidates = if (slot == TransferPickerSlot.TO) {
+            accounts.filter { it.id != fromId }
+        } else {
+            accounts
+        }
+        val currentSelectedId = if (slot == TransferPickerSlot.FROM) fromId else toId
+        AppDialog(
+            title = if (slot == TransferPickerSlot.FROM) "选择转出账户" else "选择转入账户",
+            onDismiss = { pickingSlot = null },
+            onConfirm = null,
+            dismissText = "关闭",
+            maxHeight = 520.dp,
+        ) {
+            if (candidates.isEmpty()) {
+                EmptyHint("暂无可选账户")
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    candidates.forEach { item ->
+                        val selected = item.id == currentSelectedId
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    if (slot == TransferPickerSlot.FROM) {
+                                        fromId = item.id
+                                        if (toId == item.id) {
+                                            toId = accounts.firstOrNull { it.id != item.id }?.id
+                                        }
+                                    } else {
+                                        toId = item.id
+                                    }
+                                    toAmountText = ""
+                                    error = null
+                                    pickingSlot = null
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) theme.barBg else theme.trackGray.copy(alpha = 0.55f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AccountIcon(account = item, size = 32.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) theme.primary else theme.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${accountTypeLabel(item.type)} · ${item.currency}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = theme.textMuted,
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = "已选",
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
-private fun TransferAccountList(
-    accounts: List<io.portfoliomanager.android.domain.Account>,
-    selectedId: Long?,
-    onSelect: (io.portfoliomanager.android.domain.Account) -> Unit,
+private fun TransferSlotCard(
+    label: String,
+    account: Account?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
-    if (accounts.isEmpty()) {
-        EmptyHint("暂无可选账户")
-        return
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        accounts.forEach { item ->
-            val selected = item.id == selectedId
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelect(item) },
-                shape = RoundedCornerShape(12.dp),
-                color = if (selected) theme.barBg else theme.trackGray.copy(alpha = 0.65f),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AccountIcon(account = item, size = 30.dp)
-                    Spacer(Modifier.width(8.dp))
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = theme.trackGray.copy(alpha = if (theme.isDark) 0.55f else 0.65f),
+        border = BorderStroke(1.dp, theme.hairline),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = theme.textMuted,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    Icons.Filled.KeyboardArrowDown,
+                    contentDescription = "切换账户",
+                    tint = theme.textMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (account != null) {
+                    AccountIcon(account = account, size = 24.dp)
+                    Spacer(Modifier.width(7.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) theme.primary else theme.inkPrimary,
-                        modifier = Modifier.weight(1f),
+                        text = account?.name ?: "请选择",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${accountTypeLabel(item.type)} · ${item.currency}",
+                        text = account?.currency ?: "--",
                         style = MaterialTheme.typography.labelSmall,
                         color = theme.textMuted,
+                        maxLines = 1,
                     )
                 }
             }

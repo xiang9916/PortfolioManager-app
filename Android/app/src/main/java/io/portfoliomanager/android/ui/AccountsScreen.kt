@@ -234,43 +234,33 @@ fun AccountsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { showCurrencyPicker = true }
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "所有",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "账户",
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = theme.primary,
+                                color = theme.inkPrimary,
                             )
-                            Spacer(Modifier.width(2.dp))
-                            Icon(
-                                imageVector = Icons.Filled.KeyboardArrowDown,
-                                contentDescription = "切换展示币种",
-                                tint = theme.primary,
-                                modifier = Modifier.size(18.dp),
+                            CurrencyBadgePill(
+                                currencyCode = state.displayCurrency,
+                                onClick = { showCurrencyPicker = true },
                             )
-                            if (state.displayCurrency != "CNY") {
-                                Spacer(Modifier.width(5.dp))
-                                Pill(text = state.displayCurrency, color = theme.primary, background = theme.barBg)
-                            }
                         }
                         Spacer(Modifier.weight(1f))
                         CircleIconButton(
                             onClick = { showAddMenu = true },
                             size = spacing.minTouchTarget,
-                            containerColor = theme.barBg,
-                            contentColor = theme.primary,
+                            containerColor = theme.primary,
+                            contentColor = theme.heroOnSurface,
                             contentDescription = "添加账户或持仓",
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Add,
                                 contentDescription = "添加账户或持仓",
-                                tint = theme.primary,
-                                modifier = Modifier.size(21.dp),
+                                tint = theme.heroOnSurface,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }

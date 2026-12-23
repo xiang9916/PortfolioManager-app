@@ -4,8 +4,12 @@ import io.portfoliomanager.android.data.AppSnapshot
 import io.portfoliomanager.android.data.CsvImportReport
 import io.portfoliomanager.android.data.JsonImportReport
 import io.portfoliomanager.android.data.LedgerStore
+import io.portfoliomanager.android.data.UpdateChecker
+import io.portfoliomanager.android.data.UpdateSource
 import io.portfoliomanager.android.data.XlsxImportReport
 import io.portfoliomanager.android.data.market.AssetLookupResult
+import io.portfoliomanager.android.data.market.HttpResponse
+import io.portfoliomanager.android.data.market.HttpTextFetcher
 import io.portfoliomanager.android.data.market.MarketDataClient
 import io.portfoliomanager.android.data.market.MarketSyncResult
 import io.portfoliomanager.android.domain.Account
@@ -732,6 +736,44 @@ class MainViewModelTest {
             assertSame(before.homeCategoryTotals, settled.homeCategoryTotals)
         } finally {
             releaseSync.countDown()
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun startupSilentlyChecksUpdatesAndManualCheckReportsAvailableRelease() {
+        val store = FakeLedgerStore(sampleSnapshot())
+        val checker = UpdateChecker(HttpTextFetcher { _, _ ->
+            HttpResponse(200, """[{"tag_name":"v9.9.9","name":"虚构新版本","draft":false}]""")
+        })
+        val viewModel = MainViewModel(
+            store,
+            now = { 42L },
+            today = { "2031-02-12" },
+            updateChecker = checker,
+            currentVersion = "1.0.0",
+        )
+        try {
+            awaitUntil {
+                !viewModel.state.value.updateState.checking &&
+                    viewModel.state.value.updateState.latestTag == "v9.9.9"
+            }
+            val silent = viewModel.state.value.updateState
+            assertTrue(silent.available)
+            assertEquals(UpdateSource.GITHUB, silent.latestSource)
+            assertNull(silent.message)
+            assertNull(silent.errorMessage)
+
+            viewModel.checkForUpdates(manual = true)
+            awaitUntil {
+                !viewModel.state.value.updateState.checking &&
+                    viewModel.state.value.updateState.message != null
+            }
+            val manual = viewModel.state.value.updateState
+            assertTrue(manual.available)
+            assertTrue(manual.message.orEmpty().contains("v9.9.9"))
+            assertNull(manual.errorMessage)
+        } finally {
             viewModel.close()
         }
     }

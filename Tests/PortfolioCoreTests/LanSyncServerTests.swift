@@ -104,7 +104,7 @@ final class LanSyncServerTests: XCTestCase {
         let ok = send(request(url: endpoint, token: info.token))
         XCTAssertEqual(ok.status, 200)
         let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: ok.data) as? [String: Any])
-        XCTAssertEqual((root["schema_version"] as? NSNumber)?.intValue, 11)
+        XCTAssertEqual((root["schema_version"] as? NSNumber)?.intValue, 12)
         XCTAssertEqual((root["assets"] as? [[String: Any]])?.count, 1)
         XCTAssertEqual((root["strategy_groups"] as? [[String: Any]])?.count, 2)
 

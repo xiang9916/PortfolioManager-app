@@ -185,14 +185,16 @@ fun StrategyGroupManagerDialog(
 ) {
     val theme = LocalLedgerTheme.current
     val customGroups = remember { mutableStateListOf<StrategyGroup>() }
-    LaunchedEffect(groups) {
-        customGroups.clear()
-        customGroups.addAll(groups.filter { !it.isDefault })
-    }
     var editorTarget by remember { mutableStateOf<StrategyGroup?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(groups) {
+        if (draggingId == null) {
+            customGroups.clear()
+            customGroups.addAll(groups.filter { !it.isDefault })
+        }
+    }
     val itemHeights = remember { mutableStateMapOf<String, Int>() }
     val fallbackHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
     val itemGapPx = with(LocalDensity.current) { 6.dp.toPx() }
@@ -214,96 +216,104 @@ fun StrategyGroupManagerDialog(
             EmptyHint("还没有自定义策略分组，点击上方按钮新建。")
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                customGroups.forEachIndexed { index, group ->
-                    val isDragging = draggingId == group.id
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { size -> if (size.height > 0) itemHeights[group.id] = size.height }
-                            .zIndex(if (isDragging) 10f else 0f)
-                            .graphicsLayer {
-                                translationY = if (isDragging) dragOffsetY else 0f
-                                shadowElevation = if (isDragging) 8f else 0f
-                            },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isDragging) theme.barBg else theme.trackGray.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, if (isDragging) theme.primary else theme.hairline),
-                    ) {
-                        Row(
+                customGroups.forEach { group ->
+                    androidx.compose.runtime.key(group.id) {
+                        val isDragging = draggingId == group.id
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .onSizeChanged { size -> if (size.height > 0) itemHeights[group.id] = size.height }
+                                .zIndex(if (isDragging) 10f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDragging) dragOffsetY else 0f
+                                    shadowElevation = if (isDragging) 8f else 0f
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isDragging) theme.barBg else theme.trackGray.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, if (isDragging) theme.primary else theme.hairline),
                         ) {
-                            StrategyGroupBadge(iconKey = group.icon, sizeDp = 24)
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = group.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = theme.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${assetCountByGroup[group.id] ?: 0} 个资产",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = theme.textMuted,
-                                )
-                            }
-                            IconButton(onClick = { editorTarget = group }, modifier = Modifier.size(40.dp)) {
-                                Icon(Icons.Filled.Edit, contentDescription = "编辑", tint = theme.primary, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { onDeleteGroup(group.id) }, modifier = Modifier.size(40.dp)) {
-                                Icon(Icons.Filled.Delete, contentDescription = "删除", tint = theme.expense, modifier = Modifier.size(18.dp))
-                            }
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .pointerInput(group.id) {
-                                        detectVerticalDragGestures(
-                                            onDragStart = {
-                                                draggingId = group.id
-                                                dragOffsetY = 0f
-                                            },
-                                            onDragEnd = {
-                                                draggingId = null
-                                                dragOffsetY = 0f
-                                                onReorderGroups(customGroups.map { it.id })
-                                            },
-                                            onDragCancel = {
-                                                draggingId = null
-                                                dragOffsetY = 0f
-                                            },
-                                            onVerticalDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragOffsetY += dragAmount
-                                                val currentIndex = customGroups.indexOfFirst { it.id == group.id }
-                                                if (currentIndex >= 0) {
-                                                    if (currentIndex < customGroups.lastIndex) {
-                                                        val nextStep = (itemHeights[customGroups[currentIndex + 1].id] ?: fallbackHeightPx.toInt()).toFloat() + itemGapPx
-                                                        if (dragOffsetY > nextStep * 0.55f) {
-                                                            val item = customGroups.removeAt(currentIndex)
-                                                            customGroups.add(currentIndex + 1, item)
-                                                            dragOffsetY -= nextStep
-                                                        }
-                                                    }
-                                                    if (currentIndex > 0) {
-                                                        val prevStep = (itemHeights[customGroups[currentIndex - 1].id] ?: fallbackHeightPx.toInt()).toFloat() + itemGapPx
-                                                        if (dragOffsetY < -prevStep * 0.55f) {
-                                                            val item = customGroups.removeAt(currentIndex)
-                                                            customGroups.add(currentIndex - 1, item)
-                                                            dragOffsetY += prevStep
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center,
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Filled.Menu, contentDescription = "拖动排序", tint = theme.textMuted, modifier = Modifier.size(18.dp))
+                                StrategyGroupBadge(iconKey = group.icon, sizeDp = 24)
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = group.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = theme.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${assetCountByGroup[group.id] ?: 0} 个资产",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = theme.textMuted,
+                                    )
+                                }
+                                IconButton(onClick = { editorTarget = group }, modifier = Modifier.size(40.dp)) {
+                                    Icon(Icons.Filled.Edit, contentDescription = "编辑", tint = theme.primary, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { onDeleteGroup(group.id) }, modifier = Modifier.size(40.dp)) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "删除", tint = theme.expense, modifier = Modifier.size(18.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .pointerInput(group.id) {
+                                            detectVerticalDragGestures(
+                                                onDragStart = {
+                                                    draggingId = group.id
+                                                    dragOffsetY = 0f
+                                                },
+                                                onDragEnd = {
+                                                    draggingId = null
+                                                    dragOffsetY = 0f
+                                                    onReorderGroups(customGroups.map { it.id })
+                                                },
+                                                onDragCancel = {
+                                                    draggingId = null
+                                                    dragOffsetY = 0f
+                                                },
+                                                onVerticalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffsetY += dragAmount
+                                                    var currentIndex = customGroups.indexOfFirst { it.id == group.id }
+                                                    while (currentIndex >= 0) {
+                                                        var swapped = false
+                                                        if (currentIndex < customGroups.lastIndex) {
+                                                            val nextStep = (itemHeights[customGroups[currentIndex + 1].id] ?: fallbackHeightPx.toInt()).toFloat() + itemGapPx
+                                                            if (dragOffsetY > nextStep * 0.55f) {
+                                                                val item = customGroups.removeAt(currentIndex)
+                                                                customGroups.add(currentIndex + 1, item)
+                                                                dragOffsetY -= nextStep
+                                                                currentIndex += 1
+                                                                swapped = true
+                                                            }
+                                                        }
+                                                        if (!swapped && currentIndex > 0) {
+                                                            val prevStep = (itemHeights[customGroups[currentIndex - 1].id] ?: fallbackHeightPx.toInt()).toFloat() + itemGapPx
+                                                            if (dragOffsetY < -prevStep * 0.55f) {
+                                                                val item = customGroups.removeAt(currentIndex)
+                                                                customGroups.add(currentIndex - 1, item)
+                                                                dragOffsetY += prevStep
+                                                                currentIndex -= 1
+                                                                swapped = true
+                                                            }
+                                                        }
+                                                        if (!swapped) break
+                                                    }
+                                                },
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Filled.Menu, contentDescription = "拖动排序", tint = theme.textMuted, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }

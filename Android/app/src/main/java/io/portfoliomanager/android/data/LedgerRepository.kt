@@ -11,16 +11,20 @@ import io.portfoliomanager.android.domain.Asset
 import io.portfoliomanager.android.domain.AssetIdentity
 import io.portfoliomanager.android.domain.AssetMarket
 import io.portfoliomanager.android.domain.Category
+import io.portfoliomanager.android.domain.DailyNavSnapshot
+import io.portfoliomanager.android.domain.DailyNavSnapshotEngine
 import io.portfoliomanager.android.domain.DividendFetchMeta
 import io.portfoliomanager.android.domain.DividendFetchStatus
 import io.portfoliomanager.android.domain.DividendRecord
 import io.portfoliomanager.android.domain.FinancialPeriod
+import io.portfoliomanager.android.domain.FIRST_DAILY_NAV_SNAPSHOT_DATE
 import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.IncomePeriod
 import io.portfoliomanager.android.domain.LEDGER_SCHEMA_VERSION
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.Pool
+import io.portfoliomanager.android.domain.PricePoint
 import io.portfoliomanager.android.domain.QuarterlyReport
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.Snapshot
@@ -45,6 +49,7 @@ data class AppSnapshot(
     val quotes: List<Quote>,
     val syncMeta: SyncMeta,
     val strategyGroups: List<StrategyGroup> = emptyList(),
+    val dailyNavSnapshots: List<DailyNavSnapshot> = emptyList(),
 )
 
 /** 兼容旧称：账本快照即 AppSnapshot。 */
@@ -130,6 +135,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             quotes = readQuotes(db),
             syncMeta = syncMeta,
             strategyGroups = readStrategyGroups(db),
+            dailyNavSnapshots = readDailyNavSnapshots(db),
         )
     }
 
@@ -274,6 +280,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             count += db.delete("quotes", "asset_key = ?", arrayOf(assetKey))
             count += db.delete("dividends", "asset_key = ?", arrayOf(assetKey))
             count += db.delete("dividend_fetch_meta", "asset_key = ?", arrayOf(assetKey))
+            count += db.delete("prices", "asset_key = ?", arrayOf(assetKey))
             count += db.delete("assets", "key = ?", arrayOf(assetKey))
             db.setTransactionSuccessful()
             return count
@@ -307,17 +314,95 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
     }
 
     @Synchronized
+    override fun upsertPrices(points: List<PricePoint>) {
+        if (points.isEmpty()) return
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            for (point in points) upsertPriceRow(db, point)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 记录今日快照并反算补齐 2027-01-01 起的漏记自然日；today 早于首日时零写入。 */
+    @Synchronized
+    override fun recordAndBackfillDailyNav(today: String): List<DailyNavSnapshot> {
+        val db = helper.writableDatabase
+        val existing = readDailyNavSnapshots(db)
+        if (today < FIRST_DAILY_NAV_SNAPSHOT_DATE) return existing
+        val input = DailyNavSnapshotEngine.Input(
+            accounts = readAccounts(db),
+            transactions = readTransactions(db),
+            assets = readAssets(db),
+            holdings = readHoldings(db),
+            fxRates = readFxRates(db),
+            quotes = readQuotes(db),
+            strategyGroups = readStrategyGroups(db),
+            prices = readAllPrices(db).groupBy { it.assetKey },
+            existingSnapshots = existing,
+        )
+        val outcome = DailyNavSnapshotEngine.recordAndBackfill(input, today)
+        if (outcome.snapshotsToWrite.isNotEmpty()) {
+            db.beginTransaction()
+            try {
+                for (snapshot in outcome.snapshotsToWrite) upsertDailyNavSnapshotRow(db, snapshot)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+        return readDailyNavSnapshots(db)
+    }
+
+    @Synchronized
     override fun applyMarketSync(
         quotes: List<Quote>,
         fxRates: List<FxRate>,
         assetNames: Map<String, String>,
+    ): Int = applyMarketSyncInternal(quotes, fxRates, assetNames, emptyList())
+
+    @Synchronized
+    override fun applyMarketSyncWithPrices(
+        quotes: List<Quote>,
+        fxRates: List<FxRate>,
+        assetNames: Map<String, String>,
+        prices: List<PricePoint>,
+    ): Int = applyMarketSyncInternal(quotes, fxRates, assetNames, prices)
+
+    private fun applyMarketSyncInternal(
+        quotes: List<Quote>,
+        fxRates: List<FxRate>,
+        assetNames: Map<String, String>,
+        prices: List<PricePoint>,
     ): Int {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
             var applied = 0
+            for (point in prices) upsertPriceRow(db, point)
+            val providedPriceKeys = prices.mapTo(HashSet()) { it.assetKey to it.date }
             for (quote in quotes) {
                 upsertQuoteRow(db, quote)
+                if (quote.symbol.isNotBlank() && quote.date.isNotBlank() && quote.price.isFinite() &&
+                    (quote.symbol to quote.date) !in providedPriceKeys
+                ) {
+                    val currency = quote.currency?.trim()?.uppercase(Locale.ROOT)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: readAssetCurrency(db, quote.symbol)
+                        ?: "CNY"
+                    upsertPriceRow(
+                        db,
+                        PricePoint(
+                            assetKey = quote.symbol,
+                            date = quote.date,
+                            close = quote.price,
+                            rawClose = quote.price,
+                            currency = currency,
+                        ),
+                    )
+                }
                 applied++
             }
             for (rate in fxRates) {
@@ -488,6 +573,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             dividends = readDividends(db),
             dividendFetchMeta = readDividendFetchMeta(db),
             strategyGroups = readStrategyGroups(db),
+            dailyNavSnapshots = readDailyNavSnapshots(db),
         )
         val deviceName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
         return PortfolioBackupCodec.encodeAssetOnlyJson(bundle, deviceName).toByteArray(Charsets.UTF_8)
@@ -498,8 +584,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
     override fun overwriteAssetsFromSyncJson(bytes: ByteArray, createAutoBackup: Boolean): AssetSyncPreview {
         require(bytes.isNotEmpty()) { "资产同步数据为空" }
         val preview = PortfolioBackupCodec.inspectAssetOnlyJson(bytes)
-        val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
-        val bundle = PortfolioBackupCodec.decode(text)
+        val bundle = PortfolioBackupCodec.decodeAssetOnlyJson(bytes)
         val groups = bundle.strategyGroups.map(::canonicalStrategyGroup)
         val validGroupIds = groups.map { it.id }.toMutableSet().apply { add(StrategyGroup.DEFAULT_ID) }
         if (createAutoBackup) writeAutoBackupBeforeSync()
@@ -523,6 +608,14 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             for (rate in bundle.fxRates) upsertFxRateRow(db, rate)
             for (dividend in bundle.dividends) upsertDividendRow(db, dividend)
             for (meta in bundle.dividendFetchMeta) upsertDividendMetaRow(db, meta)
+            val localSnapshotsByDate = readDailyNavSnapshots(db).associateBy { it.date }
+            for (incoming in bundle.dailyNavSnapshots) {
+                val merged = DailyNavSnapshotEngine.mergeSyncedSnapshot(
+                    incoming = incoming,
+                    local = localSnapshotsByDate[incoming.date],
+                )
+                upsertDailyNavSnapshotRow(db, merged)
+            }
             normalizeStrategyGroupAssignments(db)
             db.setTransactionSuccessful()
             return preview
@@ -569,6 +662,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             dividends = readDividends(db),
             dividendFetchMeta = readDividendFetchMeta(db),
             strategyGroups = readStrategyGroups(db),
+            dailyNavSnapshots = readDailyNavSnapshots(db),
             ledgerExtension = LedgerExtension(
                 ledgerSchemaVersion = LEDGER_SCHEMA_VERSION,
                 syncMeta = readSyncMeta(db),
@@ -598,6 +692,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         val dividends = dedupeBy(bundle.dividends) { it.assetKey to it.exDate }
         val fetchMeta = dedupeBy(bundle.dividendFetchMeta) { it.assetKey }
         val strategyGroups = dedupeBy(bundle.strategyGroups) { it.id.trim() }.filter { it.id.isNotBlank() }
+        val dailyNavSnapshots = dedupeBy(bundle.dailyNavSnapshots) { it.date }
 
         val db = helper.writableDatabase
         db.beginTransaction()
@@ -624,6 +719,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             normalizeStrategyGroupAssignments(db)
             for (holding in holdings) upsertHoldingRow(db, holding)
             for (snapshot in snapshots) upsertSnapshotRow(db, snapshot)
+            for (dailySnapshot in dailyNavSnapshots) upsertDailyNavSnapshotRow(db, dailySnapshot)
             for (period in incomePeriods) upsertIncomePeriodRow(db, period)
             for (report in quarterlyReports) upsertQuarterlyReportRow(db, report)
             for (rate in fxRates) upsertFxRateRow(db, rate)
@@ -857,7 +953,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
     private fun clearPortfolioTables(db: SQLiteDatabase) {
         for (table in listOf(
             "holdings", "quotes", "dividends", "dividend_fetch_meta", "snapshots",
-            "income_periods", "quarterly_reports", "fx_rates", "assets",
+            "income_periods", "quarterly_reports", "fx_rates", "assets", "daily_nav_snapshots",
         )) {
             db.delete(table, null, null)
         }
@@ -1443,6 +1539,62 @@ private fun readQuotes(db: SQLiteDatabase): List<Quote> {
     return result
 }
 
+private fun readAllPrices(db: SQLiteDatabase): List<PricePoint> {
+    val result = ArrayList<PricePoint>()
+    db.query(
+        "prices", arrayOf("asset_key", "date", "close", "raw_close", "currency"),
+        null, null, null, null, "asset_key ASC, date ASC",
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            result += PricePoint(
+                assetKey = cursor.getString(cursor.getColumnIndexOrThrow("asset_key")),
+                date = cursor.getString(cursor.getColumnIndexOrThrow("date")),
+                close = cursor.getDouble(cursor.getColumnIndexOrThrow("close")),
+                rawClose = cursor.getDoubleOrNull("raw_close"),
+                currency = cursor.getString(cursor.getColumnIndexOrThrow("currency")),
+            )
+        }
+    }
+    return result
+}
+
+private fun readAssetCurrency(db: SQLiteDatabase, assetKey: String): String? =
+    db.query("assets", arrayOf("currency"), "key = ?", arrayOf(assetKey), null, null, null, "1")
+        .use { cursor ->
+            if (!cursor.moveToFirst() || cursor.isNull(0)) return@use null
+            cursor.getString(0)?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        }
+
+private fun readDailyNavSnapshots(db: SQLiteDatabase): List<DailyNavSnapshot> {
+    val result = ArrayList<DailyNavSnapshot>()
+    db.query("daily_nav_snapshots", null, null, null, null, null, "date ASC").use { cursor ->
+        while (cursor.moveToNext()) {
+            result += DailyNavSnapshot(
+                date = cursor.getString(cursor.getColumnIndexOrThrow("date")),
+                investMarketValue = cursor.getDouble(cursor.getColumnIndexOrThrow("invest_market_value")),
+                investCost = cursor.getDouble(cursor.getColumnIndexOrThrow("invest_cost")),
+                investUnrealizedGain = cursor.getDouble(cursor.getColumnIndexOrThrow("invest_unrealized_gain")),
+                domesticValue = cursor.getDouble(cursor.getColumnIndexOrThrow("domestic_value")),
+                overseasValue = cursor.getDouble(cursor.getColumnIndexOrThrow("overseas_value")),
+                strategies = DailyNavSnapshotJson.parseStrategies(
+                    cursor.getStringOrNull("strategy_breakdown_json"),
+                ),
+                holdingsBaseline = DailyNavSnapshotJson.parseBaselines(
+                    cursor.getStringOrNull("holdings_baseline_json"),
+                ),
+                netWorth = cursor.getDoubleOrNull("net_worth"),
+                totalAssets = cursor.getDoubleOrNull("total_assets"),
+                totalLiabilities = cursor.getDoubleOrNull("total_liabilities"),
+                cashValue = cursor.getDoubleOrNull("cash_value"),
+                creditDebt = cursor.getDoubleOrNull("credit_debt"),
+                receivableValue = cursor.getDoubleOrNull("receivable_value"),
+                payableDebt = cursor.getDoubleOrNull("payable_debt"),
+            )
+        }
+    }
+    return result
+}
+
 private fun readDividends(db: SQLiteDatabase): List<DividendRecord> {
     val result = ArrayList<DividendRecord>()
     db.query("dividends", null, null, null, null, null, "asset_key ASC, ex_date ASC").use { cursor ->
@@ -1510,6 +1662,38 @@ private fun upsertSnapshotRow(db: SQLiteDatabase, snapshot: Snapshot) {
         put("overseas_value", snapshot.overseasValue)
     }
     db.insertWithOnConflict("snapshots", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun upsertPriceRow(db: SQLiteDatabase, point: PricePoint) {
+    val values = ContentValues().apply {
+        put("asset_key", point.assetKey)
+        put("date", point.date)
+        put("close", point.close)
+        putNullableDouble("raw_close", point.rawClose)
+        put("currency", point.currency.trim().uppercase(Locale.ROOT).ifEmpty { "CNY" })
+    }
+    db.insertWithOnConflict("prices", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun upsertDailyNavSnapshotRow(db: SQLiteDatabase, snapshot: DailyNavSnapshot) {
+    val values = ContentValues().apply {
+        put("date", snapshot.date)
+        put("invest_market_value", snapshot.investMarketValue)
+        put("invest_cost", snapshot.investCost)
+        put("invest_unrealized_gain", snapshot.investUnrealizedGain)
+        put("domestic_value", snapshot.domesticValue)
+        put("overseas_value", snapshot.overseasValue)
+        put("strategy_breakdown_json", DailyNavSnapshotJson.encodeStrategiesText(snapshot.strategies))
+        put("holdings_baseline_json", DailyNavSnapshotJson.encodeBaselinesText(snapshot.holdingsBaseline))
+        putNullableDouble("net_worth", snapshot.netWorth)
+        putNullableDouble("total_assets", snapshot.totalAssets)
+        putNullableDouble("total_liabilities", snapshot.totalLiabilities)
+        putNullableDouble("cash_value", snapshot.cashValue)
+        putNullableDouble("credit_debt", snapshot.creditDebt)
+        putNullableDouble("receivable_value", snapshot.receivableValue)
+        putNullableDouble("payable_debt", snapshot.payableDebt)
+    }
+    db.insertWithOnConflict("daily_nav_snapshots", null, values, SQLiteDatabase.CONFLICT_REPLACE)
 }
 
 private fun upsertIncomePeriodRow(db: SQLiteDatabase, period: IncomePeriod) {
