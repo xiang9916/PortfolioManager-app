@@ -45,9 +45,23 @@ fi
 [ -n "$APP_SRC" ] || { echo "错误: 没有找到 PortfolioManager.app"; exit 1; }
 APP_NAME="$(basename "$APP_SRC")"
 
+verify_notices_in_app() {
+  local app="$1"
+  local name
+  for name in LICENSE CLAUDE.md; do
+    if [ ! -f "${app}/Contents/Resources/${name}" ]; then
+      echo "错误: ${app} 缺少 Contents/Resources/${name}，拒绝安装未随附许可证声明的产物" >&2
+      return 1
+    fi
+  done
+}
+
+verify_notices_in_app "$APP_SRC" || exit 1
+
 echo "==> 拷贝到 /Applications（旧版本会被覆盖）"
 rm -rf "/Applications/$APP_NAME"
 ditto "$APP_SRC" "/Applications/$APP_NAME"
+verify_notices_in_app "/Applications/$APP_NAME" || exit 1
 
 echo "==> 移除隔离标记 (com.apple.quarantine)"
 xattr -dr com.apple.quarantine "/Applications/$APP_NAME" 2>/dev/null || true

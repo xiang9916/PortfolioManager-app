@@ -12,6 +12,10 @@ import argparse
 import json
 import sys
 
+from mitnc_runtime_guard import enforce_mitnc_runtime
+
+enforce_mitnc_runtime()
+
 
 def cell_str(value):
     if value is None:

@@ -13,6 +13,10 @@ import sys
 import urllib.parse
 import urllib.request
 
+from mitnc_runtime_guard import enforce_mitnc_runtime
+
+enforce_mitnc_runtime()
+
 API = "https://datacenter.eastmoney.com/api/data/get"
 PARAMS = {
     "type": "RPTA_WEB_TREASURYYIELD",

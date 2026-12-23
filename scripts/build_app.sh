@@ -25,6 +25,58 @@ for a in "$@"; do
   esac
 done
 
+verify_notices() {
+  local dir="$1"
+  local label="$2"
+  local name
+  for name in LICENSE CLAUDE.md; do
+    if [ ! -f "${dir}/${name}" ] || ! cmp -s "${ROOT}/${name}" "${dir}/${name}"; then
+      echo "    FAIL: ${label} 缺少 ${name} 或与根目录副本不一致" >&2
+      return 1
+    fi
+  done
+}
+
+verify_app_bundle() {
+  local app="$1"
+  local license_id
+  verify_notices "${app}/Contents/Resources" "${app}/Contents/Resources" || return 1
+  license_id="$(/usr/libexec/PlistBuddy -c 'Print :MITNCLicenseIdentifier' "${app}/Contents/Info.plist" 2>/dev/null || true)"
+  if [ "${license_id}" != "LicenseRef-MITNC-1.0" ]; then
+    echo "    FAIL: ${app}/Contents/Info.plist 未声明 LicenseRef-MITNC-1.0" >&2
+    return 1
+  fi
+  echo "    OK: ${app} 随附 LICENSE、CLAUDE.md 并声明 LicenseRef-MITNC-1.0"
+}
+
+verify_dmg() {
+  local dmg="$1"
+  local mount app
+  local status=0
+  mount="$(mktemp -d /tmp/pm-dmg-verify.XXXXXX)"
+  if ! hdiutil attach "${dmg}" -nobrowse -readonly -mountpoint "${mount}" >/dev/null; then
+    rmdir "${mount}" 2>/dev/null || true
+    echo "    FAIL: 无法挂载 DMG 进行声明校验: ${dmg}" >&2
+    return 1
+  fi
+  verify_notices "${mount}" "DMG 根目录" || status=1
+  app="$(find "${mount}" -maxdepth 1 -type d -name '*.app' -print -quit)"
+  if [ -z "${app}" ]; then
+    echo "    FAIL: DMG 内未找到 .app bundle" >&2
+    status=1
+  elif ! verify_app_bundle "${app}"; then
+    status=1
+  fi
+  if ! hdiutil detach "${mount}" -quiet >/dev/null 2>&1; then
+    echo "    FAIL: 无法卸载 DMG 校验挂载点: ${mount}" >&2
+    status=1
+  else
+    rmdir "${mount}" 2>/dev/null || true
+  fi
+  [ "${status}" -eq 0 ] && echo "    OK: DMG 根目录与 App 内均随附声明"
+  return "${status}"
+}
+
 echo "==> swift build -c release"
 # 必须显式传 -platform_version: SwiftPM 会把 deployment target 当成 SDK 版本写进
 # LC_BUILD_VERSION (实测 minos/sdk 都是 14.0)。macOS 会据此把 app 当成"用旧 SDK 构建"
@@ -49,6 +101,8 @@ mkdir -p "${BUNDLE}/Contents/MacOS" "${BUNDLE}/Contents/Resources"
 
 cp "${BUILD_DIR}/${APP_NAME}" "${BUNDLE}/Contents/MacOS/${APP_NAME}"
 cp "scripts/Info.plist" "${BUNDLE}/Contents/Info.plist"
+cp "LICENSE" "${BUNDLE}/Contents/Resources/LICENSE"
+cp "CLAUDE.md" "${BUNDLE}/Contents/Resources/CLAUDE.md"
 printf 'APPL????' > "${BUNDLE}/Contents/PkgInfo"
 
 # 隐私: release 二进制里会带上构建机绝对路径 (/Users/<user>/Documents/Github/... 与
@@ -167,6 +221,11 @@ if [ "${CODESIGN}" = "1" ]; then
   codesign --verify --verbose=2 "${BUNDLE}"
 fi
 
+echo "==> verifying app notices after build"
+if ! verify_app_bundle "${BUNDLE}"; then
+  exit 1
+fi
+
 # 发布产物: DMG（拖拽安装, 带 /Applications 快捷方式）是唯一发布产物。
 # 自 0.6-beta.4 起不再随发布提供 zip；--zip 仅保留给本地调试（不生成发布附件）。
 if [ "${MAKE_DMG}" = "1" ] || [ "${MAKE_ZIP}" = "1" ]; then
@@ -180,6 +239,8 @@ if [ "${MAKE_DMG}" = "1" ]; then
   rm -rf "${STAGE}" "${DMG}"
   mkdir -p "${STAGE}"
   cp -R "${BUNDLE}" "${STAGE}/"
+  cp "LICENSE" "${STAGE}/LICENSE"
+  cp "CLAUDE.md" "${STAGE}/CLAUDE.md"
   ln -s /Applications "${STAGE}/Applications"
   # 不再放「一键安装.command」: 它自身同样带隔离标记、双击第一次仍会被 Gatekeeper 拦,
   # 收益为零却多一个要维护的脚本 —— 镜像里只留 app + /Applications 快捷方式, 拖进去即可。
@@ -203,6 +264,11 @@ if [ "${MAKE_DMG}" = "1" ]; then
     if [ -f "${RAW}.iso" ]; then mv "${RAW}.iso" "${RAW}"; fi
     hdiutil convert "${RAW}" -format UDZO -ov -o "${DMG}"
     rm -f "${RAW}"
+  fi
+  if ! verify_dmg "${DMG}"; then
+    rm -rf "${STAGE}"
+    echo "    FAIL: DMG 产物校验失败: ${DMG}" >&2
+    exit 1
   fi
   rm -rf "${STAGE}"
   hdiutil verify "${DMG}" >/dev/null 2>&1 || echo "    (verify skipped: hybrid-derived image has no checksum)"

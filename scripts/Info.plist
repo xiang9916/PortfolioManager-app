@@ -22,6 +22,8 @@
 	<string>0.8-alpha.4</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>MITNCLicenseIdentifier</key>
+	<string>LicenseRef-MITNC-1.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

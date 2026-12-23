@@ -33,6 +33,10 @@ import datetime
 import os
 import sys
 
+from mitnc_runtime_guard import enforce_mitnc_runtime
+
+enforce_mitnc_runtime()
+
 import pandas as pd
 
 from market_data import (

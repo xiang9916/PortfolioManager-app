@@ -9,6 +9,11 @@ and the geometric return approximation mu - sigma^2/2.
 
 import argparse
 import json
+
+from mitnc_runtime_guard import enforce_mitnc_runtime
+
+enforce_mitnc_runtime()
+
 import numpy as np
 
 

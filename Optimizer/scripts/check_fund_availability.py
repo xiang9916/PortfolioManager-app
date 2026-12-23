@@ -27,6 +27,10 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 
+from mitnc_runtime_guard import enforce_mitnc_runtime
+
+enforce_mitnc_runtime()
+
 STATUS_RE = re.compile(r"交易状态[：:]\s*<span[^>]*>([^<]+)</span>")
 
 

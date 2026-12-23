@@ -38,6 +38,10 @@ import sys
 import urllib.parse
 import urllib.request
 
+from mitnc_runtime_guard import enforce_mitnc_runtime
+
+enforce_mitnc_runtime()
+
 NOMINAL_YEARS = 5.0
 MIN_OBS = 24          # 少于这么多个逐月观测点就不给结论
 _MACRO_API = "https://datacenter.eastmoney.com/api/data/get"

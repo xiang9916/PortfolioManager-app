@@ -18,6 +18,10 @@ import urllib.request
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 
+from mitnc_runtime_guard import enforce_mitnc_runtime
+
+enforce_mitnc_runtime()
+
 BASE_URL = "http://fundsresearch.investments.hsbc.com.cn/rbwm/QuickRank.aspx?fund=&pageSize=2147483647"
 
 

@@ -102,6 +102,7 @@ func runAsync(_ body: @escaping @Sendable () async throws -> Void) -> Int32 {
     return 0
 }
 
+MITNCLicenseGuard.enforce()
 let args = CommandLine.arguments
 if args.count >= 2 && args[1] == "--self-test" { exit(selfTest()) }
 if args.count >= 3 && args[1] == "fetch" {
@@ -358,4 +359,3 @@ print("  pm-cli export [db] [out.json] / import-json <db> <export.json> [--clear
 print("  pm-cli export-csv [db] [out.csv] / daily-backup [db]")
 print("  pm-cli --self-test")
 exit(1)
-

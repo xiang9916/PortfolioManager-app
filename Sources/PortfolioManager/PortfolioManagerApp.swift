@@ -6,6 +6,10 @@ import PortfolioCore
 // complete Xcode (xcodebuild) — see docs/specs for packaging notes.
 @main
 struct PortfolioManagerApp: App {
+    init() {
+        MITNCLicenseGuard.enforce()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

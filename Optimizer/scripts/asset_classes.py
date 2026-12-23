@@ -584,6 +584,9 @@ def audit_table():
 
 
 if __name__ == "__main__":
+    from mitnc_runtime_guard import enforce_mitnc_runtime
+
+    enforce_mitnc_runtime()
     errs, stats = audit_table()
     print(f"标的 {stats['assets']} 个：",
           "、".join(f"{CLASS_RULES[c]['label']} {n}" for c, n in sorted(stats['by_class'].items())))

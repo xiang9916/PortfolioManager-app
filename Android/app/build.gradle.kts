@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.api.tasks.Sync
 
 plugins {
     id("com.android.application")
@@ -41,6 +42,13 @@ if (hasCustomReleaseSigning) {
     }
 }
 
+val mitncAssetsDir = layout.buildDirectory.dir("generated/mitncAssets")
+val syncMitncAssets by tasks.registering(Sync::class) {
+    from(rootProject.file("../LICENSE"))
+    from(rootProject.file("../CLAUDE.md"))
+    into(mitncAssetsDir)
+}
+
 android {
     namespace = "io.portfoliomanager.android"
     compileSdk = 35
@@ -51,6 +59,7 @@ android {
         targetSdk = 35
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 80004
         versionName = (project.findProperty("versionName") as String?) ?: "0.8-alpha.4"
+        buildConfigField("String", "MITNC_LICENSE_IDENTIFIER", "\"LicenseRef-MITNC-1.0\"")
     }
 
     signingConfigs {
@@ -89,6 +98,13 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(mitncAssetsDir)
+        }
     }
 
     testOptions {
@@ -126,4 +142,10 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+}
+
+tasks.matching {
+    it.name == "preBuild" || (it.name.startsWith("merge") && it.name.endsWith("Assets"))
+}.configureEach {
+    dependsOn(syncMitncAssets)
 }

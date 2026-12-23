@@ -15,6 +15,10 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from mitnc_runtime_guard import enforce_mitnc_runtime
+
+enforce_mitnc_runtime()
+
 # Add scripts dir to path so params can be imported
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # P4：包根 = scripts 的父目录（bundle 内目录同构）。
