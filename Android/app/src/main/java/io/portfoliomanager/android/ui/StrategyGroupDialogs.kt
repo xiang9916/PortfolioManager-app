@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -192,7 +193,9 @@ fun StrategyGroupManagerDialog(
     var showCreate by remember { mutableStateOf(false) }
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    val rowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val itemHeights = remember { mutableStateMapOf<String, Int>() }
+    val fallbackHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val itemGapPx = with(LocalDensity.current) { 6.dp.toPx() }
 
     AppDialog(
         title = "策略分组管理",
@@ -216,6 +219,7 @@ fun StrategyGroupManagerDialog(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onSizeChanged { size -> if (size.height > 0) itemHeights[group.id] = size.height }
                             .zIndex(if (isDragging) 10f else 0f)
                             .graphicsLayer {
                                 translationY = if (isDragging) dragOffsetY else 0f
@@ -248,15 +252,15 @@ fun StrategyGroupManagerDialog(
                                     color = theme.textMuted,
                                 )
                             }
-                            IconButton(onClick = { editorTarget = group }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Filled.Edit, contentDescription = "编辑", tint = theme.primary, modifier = Modifier.size(16.dp))
+                            IconButton(onClick = { editorTarget = group }, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.Edit, contentDescription = "编辑", tint = theme.primary, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { onDeleteGroup(group.id) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Filled.Delete, contentDescription = "删除", tint = theme.expense, modifier = Modifier.size(16.dp))
+                            IconButton(onClick = { onDeleteGroup(group.id) }, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.Delete, contentDescription = "删除", tint = theme.expense, modifier = Modifier.size(18.dp))
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(40.dp)
                                     .pointerInput(group.id) {
                                         detectVerticalDragGestures(
                                             onDragStart = {
@@ -277,14 +281,21 @@ fun StrategyGroupManagerDialog(
                                                 dragOffsetY += dragAmount
                                                 val currentIndex = customGroups.indexOfFirst { it.id == group.id }
                                                 if (currentIndex >= 0) {
-                                                    if (dragOffsetY > rowHeightPx * 0.65f && currentIndex < customGroups.lastIndex) {
-                                                        val item = customGroups.removeAt(currentIndex)
-                                                        customGroups.add(currentIndex + 1, item)
-                                                        dragOffsetY -= rowHeightPx
-                                                    } else if (dragOffsetY < -rowHeightPx * 0.65f && currentIndex > 0) {
-                                                        val item = customGroups.removeAt(currentIndex)
-                                                        customGroups.add(currentIndex - 1, item)
-                                                        dragOffsetY += rowHeightPx
+                                                    if (currentIndex < customGroups.lastIndex) {
+                                                        val nextStep = (itemHeights[customGroups[currentIndex + 1].id] ?: fallbackHeightPx.toInt()).toFloat() + itemGapPx
+                                                        if (dragOffsetY > nextStep * 0.55f) {
+                                                            val item = customGroups.removeAt(currentIndex)
+                                                            customGroups.add(currentIndex + 1, item)
+                                                            dragOffsetY -= nextStep
+                                                        }
+                                                    }
+                                                    if (currentIndex > 0) {
+                                                        val prevStep = (itemHeights[customGroups[currentIndex - 1].id] ?: fallbackHeightPx.toInt()).toFloat() + itemGapPx
+                                                        if (dragOffsetY < -prevStep * 0.55f) {
+                                                            val item = customGroups.removeAt(currentIndex)
+                                                            customGroups.add(currentIndex - 1, item)
+                                                            dragOffsetY += prevStep
+                                                        }
                                                     }
                                                 }
                                             },
@@ -292,7 +303,7 @@ fun StrategyGroupManagerDialog(
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Filled.Menu, contentDescription = "拖动排序", tint = theme.textMuted, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.Menu, contentDescription = "拖动排序", tint = theme.textMuted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }

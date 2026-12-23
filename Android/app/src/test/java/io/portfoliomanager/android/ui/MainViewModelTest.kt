@@ -22,6 +22,7 @@ import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.domain.UiDensity
 import io.portfoliomanager.android.domain.ValuationEngine
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
@@ -33,6 +34,7 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.time.YearMonth
 
 /** 纯 JVM 状态缓存回归：全部数据为虚构 fixture，不触碰 Android 运行时。 */
 class MainViewModelTest {
@@ -295,6 +297,91 @@ class MainViewModelTest {
             assertEquals(sampleSnapshot().accounts, settled.snapshot.accounts)
             assertEquals(sampleSnapshot().transactions, settled.snapshot.transactions)
             assertEquals(sampleSnapshot().holdings, settled.snapshot.holdings)
+        } finally {
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun setUiDensityIsOptimisticPersistsWithoutReloadAndKeepsSnapshotData() {
+        val store = FakeLedgerStore(sampleSnapshot())
+        val viewModel = MainViewModel(store, now = { 42L }, today = { "2031-02-12" })
+        try {
+            awaitUntil { viewModel.state.value.activeAccounts.isNotEmpty() && !viewModel.state.value.loading }
+            val before = viewModel.state.value
+            val loadsBefore = store.loadSnapshotCalls
+            viewModel.setUiDensity(UiDensity.STANDARD.id)
+            val immediate = viewModel.state.value
+            assertEquals("standard", immediate.snapshot.syncMeta.uiDensity)
+            assertSame(before.activeAccounts, immediate.activeAccounts)
+            assertSame(before.activeTransactions, immediate.activeTransactions)
+            assertSame(before.netWorthSummary, immediate.netWorthSummary)
+            assertSame(before.monthlyStats, immediate.monthlyStats)
+            assertSame(before.homeCategoryTotals, immediate.homeCategoryTotals)
+
+            awaitUntil { store.persistedUiDensity == "standard" }
+            assertEquals(1, store.setUiDensityCalls)
+            assertEquals(loadsBefore, store.loadSnapshotCalls)
+            val settled = viewModel.state.value
+            assertEquals("standard", settled.snapshot.syncMeta.uiDensity)
+            assertEquals(sampleSnapshot().accounts, settled.snapshot.accounts)
+            assertEquals(sampleSnapshot().transactions, settled.snapshot.transactions)
+            assertEquals(sampleSnapshot().holdings, settled.snapshot.holdings)
+        } finally {
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun setUiDensityRejectsUnknownIdWithoutPersisting() {
+        val store = FakeLedgerStore(sampleSnapshot())
+        val viewModel = MainViewModel(store, now = { 42L }, today = { "2031-02-12" })
+        try {
+            awaitUntil { viewModel.state.value.activeAccounts.isNotEmpty() && !viewModel.state.value.loading }
+            viewModel.setUiDensity("ultra_dense")
+            assertTrue(viewModel.state.value.errorMessage.orEmpty().isNotBlank())
+            assertEquals("compact", viewModel.state.value.snapshot.syncMeta.uiDensity)
+            assertEquals(0, store.setUiDensityCalls)
+        } finally {
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun shiftMonthClearsSelectedDateToAvoidStaleCrossMonthFilter() {
+        val store = FakeLedgerStore(sampleSnapshot())
+        val viewModel = MainViewModel(store, now = { 42L }, today = { "2031-02-12" })
+        try {
+            awaitUntil { viewModel.state.value.activeAccounts.isNotEmpty() && !viewModel.state.value.loading }
+            viewModel.selectCalendarDate("2031-02-12")
+            assertEquals("2031-02-12", viewModel.state.value.selectedDate)
+
+            viewModel.shiftMonth(1)
+            assertEquals("2031-03", viewModel.state.value.selectedYearMonth)
+            assertNull(viewModel.state.value.selectedCalendarDate)
+            assertNull(viewModel.state.value.selectedDate)
+        } finally {
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun shiftMonthBackToCurrentMonthAlsoClearsSelectedDate() {
+        val store = FakeLedgerStore(sampleSnapshot())
+        val currentMonth = YearMonth.now().toString()
+        val today = "$currentMonth-12"
+        val viewModel = MainViewModel(store, now = { 42L }, today = { today })
+        try {
+            awaitUntil { viewModel.state.value.activeAccounts.isNotEmpty() && !viewModel.state.value.loading }
+            viewModel.selectCalendarDate(today)
+            assertEquals(today, viewModel.state.value.selectedDate)
+
+            viewModel.shiftMonth(-1)
+            assertNull(viewModel.state.value.selectedDate)
+            viewModel.shiftMonth(1)
+            assertEquals(currentMonth, viewModel.state.value.selectedYearMonth)
+            assertNull(viewModel.state.value.selectedCalendarDate)
+            assertNull(viewModel.state.value.selectedDate)
         } finally {
             viewModel.close()
         }
@@ -664,6 +751,8 @@ private class FakeLedgerStore(initial: AppSnapshot) : LedgerStore {
     @Volatile var loadSnapshotCalls: Int = 0
     @Volatile var setThemeCalls: Int = 0
     @Volatile var persistedThemeId: String? = null
+    @Volatile var setUiDensityCalls: Int = 0
+    @Volatile var persistedUiDensity: String? = null
     @Volatile var closed: Boolean = false
     @Volatile var closeThreadName: String? = null
     @Volatile var savedHoldingCalls: Int = 0
@@ -682,6 +771,12 @@ private class FakeLedgerStore(initial: AppSnapshot) : LedgerStore {
         setThemeCalls += 1
         persistedThemeId = themeId
         snapshot = snapshot.copy(syncMeta = snapshot.syncMeta.copy(themeId = themeId))
+    }
+
+    override fun setUiDensity(densityId: String) {
+        setUiDensityCalls += 1
+        persistedUiDensity = densityId
+        snapshot = snapshot.copy(syncMeta = snapshot.syncMeta.copy(uiDensity = densityId))
     }
 
     override fun close() {

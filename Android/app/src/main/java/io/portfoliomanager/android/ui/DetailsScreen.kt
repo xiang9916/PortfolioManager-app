@@ -8,6 +8,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,24 +29,31 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +73,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -76,11 +86,14 @@ import io.portfoliomanager.android.domain.CategoryBreakdown
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.ui.theme.ChartPalette
+import io.portfoliomanager.android.ui.theme.LocalLedgerSpacing
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import io.portfoliomanager.android.ui.theme.parseHexColor
 import java.time.YearMonth
 import java.util.Locale
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -91,6 +104,8 @@ private val X_AXIS_LABEL_DAYS = intArrayOf(5, 10, 15, 20, 25, 30)
 @Composable
 fun DetailsScreen(
     state: MainUiState,
+    recordsListState: LazyListState = rememberLazyListState(),
+    chartsListState: LazyListState = rememberLazyListState(),
     onSetDisplayCurrency: (String) -> Unit,
     onShiftMonth: (Long) -> Unit,
     onSelectDate: (String?) -> Unit,
@@ -99,6 +114,7 @@ fun DetailsScreen(
     onEditTransaction: (LedgerTransaction) -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
+    val spacing = LocalLedgerSpacing.current
     var showCurrencyPicker by remember { mutableStateOf(false) }
     var calendarVisible by rememberSaveable { mutableStateOf(true) }
     var searchVisible by rememberSaveable { mutableStateOf(true) }
@@ -109,7 +125,10 @@ fun DetailsScreen(
                 LedgerTopBar(
                     left = {
                         Row(
-                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showCurrencyPicker = true },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { showCurrencyPicker = true }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("日常账本", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = theme.primary)
@@ -118,8 +137,8 @@ fun DetailsScreen(
                     },
                     center = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { onShiftMonth(-1L) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上个月", tint = theme.textMuted, modifier = Modifier.size(22.dp))
+                            IconButton(onClick = { onShiftMonth(-1L) }, modifier = Modifier.size(spacing.minTouchTarget)) {
+                                Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上个月", tint = theme.textSecondary, modifier = Modifier.size(22.dp))
                             }
                             Text(
                                 text = monthTitle(state.selectedYearMonth),
@@ -128,8 +147,8 @@ fun DetailsScreen(
                                 color = theme.inkPrimary,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
-                            IconButton(onClick = { onShiftMonth(1L) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下个月", tint = theme.textMuted, modifier = Modifier.size(22.dp))
+                            IconButton(onClick = { onShiftMonth(1L) }, modifier = Modifier.size(spacing.minTouchTarget)) {
+                                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下个月", tint = theme.textSecondary, modifier = Modifier.size(22.dp))
                             }
                         }
                     },
@@ -145,7 +164,7 @@ fun DetailsScreen(
                                     searchVisible = !searchVisible
                                 }
                             },
-                            size = 36.dp,
+                            size = spacing.minTouchTarget,
                         ) {
                             Icon(Icons.Filled.DateRange, contentDescription = "日历与搜索栏开关", tint = theme.primary, modifier = Modifier.size(19.dp))
                         }
@@ -155,13 +174,18 @@ fun DetailsScreen(
             when (state.detailsSubTab) {
                 DetailsSubTab.RECORDS -> RecordsView(
                     state = state,
+                    listState = recordsListState,
                     calendarVisible = calendarVisible,
                     searchVisible = searchVisible,
                     onSelectDate = onSelectDate,
                     onSetSearchQuery = onSetSearchQuery,
                     onEditTransaction = onEditTransaction,
                 )
-                DetailsSubTab.CHARTS -> ChartsView(state = state)
+                DetailsSubTab.CHARTS -> ChartsView(
+                    state = state,
+                    listState = chartsListState,
+                    onEditTransaction = onEditTransaction,
+                )
             }
         }
 
@@ -218,6 +242,7 @@ internal fun FloatingSegment(label: String, selected: Boolean, onClick: () -> Un
 @Composable
 private fun RecordsView(
     state: MainUiState,
+    listState: LazyListState,
     calendarVisible: Boolean,
     searchVisible: Boolean,
     onSelectDate: (String?) -> Unit,
@@ -225,13 +250,16 @@ private fun RecordsView(
     onEditTransaction: (LedgerTransaction) -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
+    val spacing = LocalLedgerSpacing.current
     val month = remember(state.selectedYearMonth) { runCatching { YearMonth.parse(state.selectedYearMonth) }.getOrDefault(YearMonth.now()) }
     val query = state.searchQuery.trim()
-    val monthTransactions = remember(state.activeTransactions, state.categoriesById, state.selectedYearMonth, query) {
+    val selectedDate = state.selectedCalendarDate
+    val monthTransactions = remember(state.activeTransactions, state.categoriesById, state.selectedYearMonth, selectedDate, query) {
         val prefix = "${state.selectedYearMonth}-"
         val lowered = query.lowercase(Locale.ROOT)
         state.activeTransactions
             .filter { it.date.startsWith(prefix) }
+            .filter { tx -> selectedDate == null || tx.date == selectedDate }
             .filter { tx ->
                 if (query.isEmpty()) return@filter true
                 val category = tx.categoryId?.let { state.categoriesById[it] }
@@ -243,8 +271,9 @@ private fun RecordsView(
     val grouped = remember(monthTransactions) { monthTransactions.groupBy { it.date }.toSortedMap(compareByDescending { it }) }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 152.dp),
+        contentPadding = PaddingValues(start = spacing.screenHorizontal, end = spacing.screenHorizontal, top = 6.dp, bottom = 152.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.missingFxCurrencies.isNotEmpty()) {
@@ -262,6 +291,58 @@ private fun RecordsView(
                     month = month,
                     onSelectDate = onSelectDate,
                 )
+            }
+        }
+        if (selectedDate != null) {
+            item(key = "selected-date-filter-banner") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = theme.barBg,
+                    border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.28f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "仅看当日 · ${formatMonthDay(selectedDate)} ${weekdayLabel(selectedDate)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onSelectDate(null) },
+                            shape = RoundedCornerShape(50),
+                            color = theme.surface,
+                            border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.25f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "清除日期筛选",
+                                    tint = theme.primary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "清除",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         if (searchVisible) {
@@ -313,7 +394,13 @@ private fun RecordsView(
         if (grouped.isEmpty()) {
             item(key = "records-empty") {
                 SectionCard {
-                    EmptyHint(if (query.isEmpty()) "本月还没有流水，回主页点击分类卡片记一笔。" else "没有匹配「$query」的流水。")
+                    EmptyHint(
+                        when {
+                            query.isNotEmpty() -> "没有匹配「$query」的流水。"
+                            selectedDate != null -> "${formatMonthDay(selectedDate)} 暂无流水，点击上方「清除」查看整月记录。"
+                            else -> "本月还没有流水，回主页点击分类卡片记一笔。"
+                        },
+                    )
                 }
             }
         } else {
@@ -617,17 +704,33 @@ private fun TransactionDetailRow(tx: LedgerTransaction, state: MainUiState, onCl
     }
 }
 
+private data class CategoryDrilldownTarget(
+    val categoryId: Long?,
+    val categoryName: String,
+    val txType: TxType,
+    val color: Color,
+)
+
 @Composable
-private fun ChartsView(state: MainUiState) {
+private fun ChartsView(
+    state: MainUiState,
+    listState: LazyListState,
+    onEditTransaction: (LedgerTransaction) -> Unit,
+) {
     val theme = LocalLedgerTheme.current
+    val spacing = LocalLedgerSpacing.current
     var trendExpense by rememberSaveable { mutableStateOf(true) }
     var categoryExpense by rememberSaveable { mutableStateOf(true) }
     var showPercent by rememberSaveable { mutableStateOf(true) }
+    var selectedTrendDayIndex by remember(state.selectedYearMonth, trendExpense) { mutableStateOf<Int?>(null) }
+    var selectedDonutIndex by remember(state.selectedYearMonth, categoryExpense) { mutableStateOf<Int?>(null) }
+    var drilldownTarget by remember { mutableStateOf<CategoryDrilldownTarget?>(null) }
+
     val stats = state.monthlyStats
     val displayCurrency = state.displayCurrency
     val normalizedFxRates = state.normalizedFxRates
-    val dailyValues = remember(stats, displayCurrency, trendExpense, normalizedFxRates) {
-        val month = runCatching { YearMonth.parse(state.selectedYearMonth) }.getOrDefault(YearMonth.now())
+    val month = remember(state.selectedYearMonth) { runCatching { YearMonth.parse(state.selectedYearMonth) }.getOrDefault(YearMonth.now()) }
+    val dailyValues = remember(stats, displayCurrency, trendExpense, normalizedFxRates, month) {
         (1..month.lengthOfMonth()).map { day ->
             val date = month.atDay(day).toString()
             val summary = stats.daily[date]
@@ -642,28 +745,69 @@ private fun ChartsView(state: MainUiState) {
         breakdown.map { state.convertFromCny(it.amountCny) }
     }
 
+    LaunchedEffect(breakdown.size) {
+        val idx = selectedDonutIndex
+        if (idx != null && idx !in breakdown.indices) selectedDonutIndex = null
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 152.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = spacing.screenHorizontal, end = spacing.screenHorizontal, top = 6.dp, bottom = 152.dp),
+        verticalArrangement = Arrangement.spacedBy(spacing.sectionGap),
     ) {
         item(key = "trend-card") {
+            val avgValue = remember(dailyValues) { if (dailyValues.isNotEmpty()) dailyValues.sum() / dailyValues.size else 0.0 }
             SectionCard(
                 title = "走势",
                 trailing = {
-                    Surface(shape = RoundedCornerShape(50), color = theme.barBg) {
-                        Text(
-                            "所有",
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = theme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                    Text(
+                        text = "日均 ${formatTrimMoney(avgValue, displayCurrency)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = theme.textMuted,
+                    )
                 },
             ) {
+                val activeDayIdx = selectedTrendDayIndex?.takeIf { it in dailyValues.indices }
+                if (activeDayIdx != null) {
+                    val dayVal = dailyValues[activeDayIdx]
+                    val dateStr = month.atDay(activeDayIdx + 1).toString()
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = theme.barBg,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${formatMonthDay(dateStr)} ${weekdayLabel(dateStr)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.primary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${if (trendExpense) "支出" else "收入"} ${formatTrimMoney(dayVal, displayCurrency)}",
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = if (trendExpense) theme.expense else theme.income,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "点击或左右滑动折线查看每日读数",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.textMuted,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
                 TrendChart(
                     values = dailyValues,
+                    selectedIndex = activeDayIdx,
+                    onSelectIndex = { selectedTrendDayIndex = it },
                     displayCurrency = displayCurrency,
                     accent = theme.primary,
                     labelColor = theme.textMuted,
@@ -703,9 +847,74 @@ private fun ChartsView(state: MainUiState) {
                 if (breakdown.isEmpty()) {
                     EmptyHint(if (categoryExpense) "本月暂无支出数据" else "本月暂无收入数据")
                 } else {
+                    val activeSliceIdx = selectedDonutIndex?.takeIf { it in breakdown.indices }
+                    if (activeSliceIdx != null) {
+                        val activeItem = breakdown[activeSliceIdx]
+                        val sliceColor = ChartPalette[activeSliceIdx % ChartPalette.size]
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    drilldownTarget = CategoryDrilldownTarget(
+                                        categoryId = activeItem.categoryId,
+                                        categoryName = activeItem.name,
+                                        txType = if (categoryExpense) TxType.EXPENSE else TxType.INCOME,
+                                        color = sliceColor,
+                                    )
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = theme.barBg,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(sliceColor))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "${activeItem.name} · ${formatTrimMoney(convertedBreakdownAmounts[activeSliceIdx], displayCurrency)} (${formatPercent(activeItem.share * 100.0, 1, signed = false)})",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.inkPrimary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "看流水 ›",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primary,
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "点击扇区查看读数，点击下方分类查看当月流水",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.textMuted,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
                     DonutChart(
                         breakdown = breakdown,
                         convertedAmounts = convertedBreakdownAmounts,
+                        selectedIndex = activeSliceIdx,
+                        onSelectIndex = { idx ->
+                            if (idx == selectedDonutIndex && idx != null && idx in breakdown.indices) {
+                                val item = breakdown[idx]
+                                drilldownTarget = CategoryDrilldownTarget(
+                                    categoryId = item.categoryId,
+                                    categoryName = item.name,
+                                    txType = if (categoryExpense) TxType.EXPENSE else TxType.INCOME,
+                                    color = ChartPalette[idx % ChartPalette.size],
+                                )
+                            } else {
+                                selectedDonutIndex = idx
+                            }
+                        },
                         displayCurrency = displayCurrency,
                         showPercent = showPercent,
                         labelColor = theme.inkPrimary,
@@ -735,12 +944,125 @@ private fun ChartsView(state: MainUiState) {
                 key = { _, item -> "category-legend-${item.categoryId ?: "none"}-${item.name}" },
                 contentType = { _, _ -> "category-legend" },
             ) { index, item ->
+                val sliceColor = ChartPalette[index % ChartPalette.size]
                 CategoryLegendCard(
                     index = index,
                     item = item,
                     convertedAmount = convertedBreakdownAmounts[index],
                     displayCurrency = displayCurrency,
+                    highlighted = selectedDonutIndex == index,
+                    onClick = {
+                        selectedDonutIndex = index
+                        drilldownTarget = CategoryDrilldownTarget(
+                            categoryId = item.categoryId,
+                            categoryName = item.name,
+                            txType = if (categoryExpense) TxType.EXPENSE else TxType.INCOME,
+                            color = sliceColor,
+                        )
+                    },
                 )
+            }
+        }
+    }
+
+    drilldownTarget?.let { target ->
+        CategoryDrilldownSheet(
+            state = state,
+            target = target,
+            onDismiss = { drilldownTarget = null },
+            onEditTransaction = { tx -> onEditTransaction(tx) },
+        )
+    }
+}
+
+@Composable
+private fun CategoryDrilldownSheet(
+    state: MainUiState,
+    target: CategoryDrilldownTarget,
+    onDismiss: () -> Unit,
+    onEditTransaction: (LedgerTransaction) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val prefix = "${state.selectedYearMonth}-"
+    val txs = remember(state.activeTransactions, prefix, target) {
+        state.activeTransactions
+            .filter { tx ->
+                tx.date.startsWith(prefix) &&
+                    tx.txType == target.txType &&
+                    tx.categoryId == target.categoryId
+            }
+            .sortedWith(compareByDescending<LedgerTransaction> { it.date }.thenByDescending { it.timestampMillis })
+    }
+    val totalCny = remember(txs, state.normalizedFxRates) {
+        txs.sumOf { tx ->
+            val rate = state.normalizedFxRates[tx.currency.uppercase(Locale.ROOT)] ?: 1.0
+            tx.amount * rate
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = theme.surface,
+        contentColor = theme.inkPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(target.color))
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${monthTitle(state.selectedYearMonth)} · ${target.categoryName}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.inkPrimary,
+                    )
+                    Text(
+                        text = "共 ${txs.size} 笔 · 合计 ${state.displayMoney(totalCny)}（点击单条可编辑）",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = theme.textMuted,
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = "关闭", tint = theme.textMuted, modifier = Modifier.size(18.dp))
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = theme.hairline)
+            Spacer(Modifier.height(8.dp))
+            if (txs.isEmpty()) {
+                EmptyHint("该分类当月暂无流水。")
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(items = txs, key = { "drill-${it.id}-${it.uuid}" }) { tx ->
+                        Column {
+                            Text(
+                                text = "${formatMonthDay(tx.date)} ${weekdayLabel(tx.date)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = theme.textMuted,
+                                modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
+                            )
+                            TransactionDetailCard(
+                                tx = tx,
+                                state = state,
+                                onClick = { onEditTransaction(tx) },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -752,11 +1074,21 @@ private fun CategoryLegendCard(
     item: CategoryBreakdown,
     convertedAmount: Double,
     displayCurrency: String,
+    highlighted: Boolean,
+    onClick: () -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
     val color = ChartPalette[index % ChartPalette.size]
-    SectionCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = if (highlighted) theme.barBg.copy(alpha = 0.72f) else theme.surface,
+        border = BorderStroke(if (highlighted) 1.5.dp else 1.dp, if (highlighted) color else theme.hairline),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
                 Spacer(Modifier.width(7.dp))
@@ -773,8 +1105,15 @@ private fun CategoryLegendCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = theme.textMuted,
                 )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowRight,
+                    contentDescription = "查看当月流水",
+                    tint = theme.textMuted,
+                    modifier = Modifier.size(16.dp),
+                )
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(6.dp))
             ProgressTrack(progress = item.share.toFloat(), color = color, trackColor = theme.trackGray, height = 6.dp)
         }
     }
@@ -961,10 +1300,12 @@ private fun buildTrendChartGeometry(
     )
 }
 
-/** 自定义 Canvas 主题色折线图：圆点节点 + 水平虚线日均参考线 + Y 轴刻度 + X 轴日期。 */
+/** 自定义 Canvas 主题色折线图：支持点击与水平滑动读数（竖向指示线 + 高亮圆点）。 */
 @Composable
 private fun TrendChart(
     values: List<Double>,
+    selectedIndex: Int?,
+    onSelectIndex: (Int?) -> Unit,
     displayCurrency: String,
     accent: Color,
     labelColor: Color,
@@ -998,7 +1339,27 @@ private fun TrendChart(
                 density = density,
             )
         }
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        fun indexForX(x: Float): Int? {
+            if (!geometry.hasLine || geometry.pointsX.isEmpty()) return null
+            val chartSpan = (geometry.right - geometry.left).coerceAtLeast(1f)
+            val fraction = ((x - geometry.left) / chartSpan).coerceIn(0f, 1f)
+            return (fraction * (geometry.pointsX.size - 1)).roundToInt().coerceIn(0, geometry.pointsX.lastIndex)
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(geometry.pointsX.size, geometry.left, geometry.right) {
+                    detectTapGestures { offset ->
+                        onSelectIndex(indexForX(offset.x))
+                    }
+                }
+                .pointerInput(geometry.pointsX.size, geometry.left, geometry.right) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        onSelectIndex(indexForX(change.position.x))
+                    }
+                },
+        ) {
             val g = geometry
             val native = drawContext.canvas.nativeCanvas
             var index = 0
@@ -1030,6 +1391,22 @@ private fun TrendChart(
                 drawCircle(color = g.pointFill, radius = g.pointFillRadius, center = center)
                 drawCircle(color = g.accent, radius = g.pointStrokeRadius, center = center)
                 index++
+            }
+            if (selectedIndex != null && selectedIndex in g.pointsX.indices) {
+                val sx = g.pointsX[selectedIndex]
+                val sy = g.pointsY[selectedIndex]
+                val topY = g.gridY.lastOrNull() ?: 0f
+                val bottomY = g.gridY.firstOrNull() ?: size.height
+                drawLine(
+                    color = g.accent.copy(alpha = 0.55f),
+                    start = Offset(sx, topY),
+                    end = Offset(sx, bottomY),
+                    strokeWidth = g.averageStrokeWidth,
+                    pathEffect = g.dashEffect,
+                )
+                drawCircle(color = g.accent.copy(alpha = 0.22f), radius = g.pointFillRadius * 2.5f, center = Offset(sx, sy))
+                drawCircle(color = g.pointFill, radius = g.pointFillRadius * 1.45f, center = Offset(sx, sy))
+                drawCircle(color = g.accent, radius = g.pointStrokeRadius * 1.45f, center = Offset(sx, sy))
             }
             g.labelPaint.textAlign = Paint.Align.CENTER
             index = 0
@@ -1169,11 +1546,13 @@ private fun buildDonutChartGeometry(
     )
 }
 
-/** 自定义 Canvas 彩色环形图：卡片底色缝隙 + 径向折线引线外部标注（百分比或金额 + 类别名）。 */
+/** 自定义 Canvas 彩色环形图：支持点击扇区高亮读数，再次点击下钻当月流水。 */
 @Composable
 private fun DonutChart(
     breakdown: List<CategoryBreakdown>,
     convertedAmounts: List<Double>,
+    selectedIndex: Int?,
+    onSelectIndex: (Int?) -> Unit,
     displayCurrency: String,
     showPercent: Boolean,
     labelColor: Color,
@@ -1197,20 +1576,46 @@ private fun DonutChart(
                 density = density,
             )
         }
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        val cx = widthPx / 2f
+        val cy = heightPx / 2f
+        val outer = minOf(widthPx * 0.17f, heightPx * 0.32f)
+        val inner = outer * 0.56f
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(geometry.arcs.size, cx, cy, outer) {
+                    detectTapGestures { offset ->
+                        val dx = offset.x - cx
+                        val dy = offset.y - cy
+                        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                        if (dist < inner * 0.85f || dist > outer * 1.45f) {
+                            onSelectIndex(null)
+                            return@detectTapGestures
+                        }
+                        var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                        if (deg < -90f) deg += 360f
+                        val hit = geometry.arcs.indexOfFirst { arc ->
+                            deg >= arc.startAngle && deg <= arc.startAngle + arc.sweepAngle
+                        }
+                        onSelectIndex(if (hit >= 0) hit else null)
+                    }
+                },
+        ) {
             val g = geometry
             val native = drawContext.canvas.nativeCanvas
             var index = 0
             while (index < g.arcs.size) {
                 val arc = g.arcs[index]
+                val isSelected = selectedIndex == index
+                val dimmed = selectedIndex != null && !isSelected
                 drawArc(
-                    color = arc.color,
+                    color = if (dimmed) arc.color.copy(alpha = 0.34f) else arc.color,
                     startAngle = arc.startAngle,
                     sweepAngle = arc.sweepAngle,
                     useCenter = false,
                     topLeft = g.arcTopLeft,
                     size = g.arcSize,
-                    style = g.ringStroke,
+                    style = if (isSelected) Stroke(width = g.ringStroke.width * 1.18f, cap = StrokeCap.Butt) else g.ringStroke,
                 )
                 index++
             }

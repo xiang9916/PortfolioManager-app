@@ -1,7 +1,7 @@
 import SwiftUI
 import PortfolioCore
 
-/// 模块2：资产明细 — 单个资产状态 + 数据更新 + 标的增删 + 策略分组。
+/// 模块2：资产明细 — 单个资产状态 + 数据更新 + 标的增删 + 策略分组 + 实时搜索 + 草稿编辑与改名。
 public struct AssetPerspectiveView: View {
     private enum ViewMode: String, CaseIterable, Identifiable {
         case byStrategy = "按策略分组"
@@ -12,12 +12,24 @@ public struct AssetPerspectiveView: View {
 
     @Bindable var store: AppStore
     @State private var selectedKey: String?
+    @State private var searchText = ""
     @State private var showAddAsset = false
     @State private var showFxRates = false
     @State private var showGroupManager = false
     @State private var showStrategyAssign = false
     @State private var collapsedGroups: Set<String> = []
     @AppStorage("perspective.viewMode") private var viewMode: ViewMode = .byStrategy
+
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func matchesSearch(_ row: AssetPerspectiveRow) -> Bool {
+        let q = trimmedSearch
+        guard !q.isEmpty else { return true }
+        return row.assetKey.localizedCaseInsensitiveContains(q)
+            || row.name.localizedCaseInsensitiveContains(q)
+    }
 
     public var body: some View {
         NavigationSplitView {
@@ -31,6 +43,32 @@ public struct AssetPerspectiveView: View {
                 .labelsHidden()
                 .padding(.horizontal, 10)
                 .padding(.top, 8)
+                .padding(.bottom, 6)
+
+                // 实时搜索框（按标的代码 / 名称过滤）
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("搜索代码或名称…", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("清空搜索")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal, 10)
                 .padding(.bottom, 6)
 
                 if viewMode == .byStrategy {
@@ -59,12 +97,20 @@ public struct AssetPerspectiveView: View {
                     case .byMarket:
                         marketGroupedList
                     case .flat:
-                        ForEach(store.perspectives) { row in
-                            rowCell(row).tag(row.assetKey)
-                                .contextMenu { moveGroupMenu(for: row) }
-                        }
-                        .onMove { source, destination in
-                            store.moveAsset(from: source, to: destination)
+                        let rows = store.perspectives.filter(matchesSearch)
+                        if rows.isEmpty && !trimmedSearch.isEmpty {
+                            Text("没有匹配「\(trimmedSearch)」的标的")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(rows) { row in
+                                rowCell(row).tag(row.assetKey)
+                                    .contextMenu { moveGroupMenu(for: row) }
+                            }
+                            .onMove { source, destination in
+                                guard trimmedSearch.isEmpty else { return }
+                                store.moveAsset(from: source, to: destination)
+                            }
                         }
                     }
                 }
@@ -79,8 +125,6 @@ public struct AssetPerspectiveView: View {
                     ContentUnavailableView("选择一项资产", systemImage: "list.bullet.rectangle")
                 }
             }
-            // 右上角: 模块专属按钮 ｜ 全局按钮.
-            // 工具栏挂在 detail 上 (而不是侧边栏 List), 这样左上角只留侧边栏按钮.
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button { showAddAsset = true } label: { Label("添加标的", systemImage: "plus") }
@@ -91,98 +135,121 @@ public struct AssetPerspectiveView: View {
                 }
                 GlobalToolbarContent(store: store)
             }
+            .overlay(alignment: .top) {
+                StatusOverlayView(store: store)
+            }
         }
         .sheet(isPresented: $showAddAsset) { AddAssetSheet(store: store) }
         .sheet(isPresented: $showFxRates) { FxRatesSheet(store: store) }
         .sheet(isPresented: $showGroupManager) { StrategyGroupManagementSheet(store: store) }
         .sheet(isPresented: $showStrategyAssign) { StrategyAssignSheet(store: store) }
-        // 「特别关注」的小图点击 → 选中对应标的（一次性意图，消费后清空）。
         .onAppear { consumePendingSelection() }
         .onChange(of: store.pendingAssetSelection) { _, _ in consumePendingSelection() }
     }
 
     @ViewBuilder
     private var strategyGroupedList: some View {
-        let visibleSummaries = store.strategyGroupSummaries.filter { !($0.isDefault && $0.assetCount == 0) }
-        ForEach(visibleSummaries) { summary in
-            let isExpanded = Binding<Bool>(
-                get: { !collapsedGroups.contains(summary.id) },
-                set: { expanded in
-                    if expanded { collapsedGroups.remove(summary.id) }
-                    else { collapsedGroups.insert(summary.id) }
-                }
-            )
-            Section {
-                if isExpanded.wrappedValue {
-                    if summary.assets.isEmpty {
-                        Text("暂无标的，可在「策略配置」或右键标的移入")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    } else {
-                        ForEach(summary.assets) { row in
-                            rowCell(row).tag(row.assetKey)
-                                .contextMenu { moveGroupMenu(for: row) }
-                        }
-                        .onMove { source, destination in
-                            store.moveAssetsInGroup(groupId: summary.id, from: source, to: destination)
+        let searching = !trimmedSearch.isEmpty
+        let visibleSummaries = store.strategyGroupSummaries.filter { summary in
+            if searching {
+                return summary.assets.contains(where: matchesSearch)
+            }
+            return !(summary.isDefault && summary.assetCount == 0)
+        }
+        if visibleSummaries.isEmpty && searching {
+            Text("没有匹配「\(trimmedSearch)」的标的")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(visibleSummaries) { summary in
+                let filteredAssets = searching ? summary.assets.filter(matchesSearch) : summary.assets
+                let isExpanded = Binding<Bool>(
+                    get: { searching || !collapsedGroups.contains(summary.id) },
+                    set: { expanded in
+                        if expanded { collapsedGroups.remove(summary.id) }
+                        else { collapsedGroups.insert(summary.id) }
+                    }
+                )
+                Section {
+                    if isExpanded.wrappedValue {
+                        if filteredAssets.isEmpty {
+                            Text("暂无标的，可在「策略配置」或右键标的移入")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            ForEach(filteredAssets) { row in
+                                rowCell(row).tag(row.assetKey)
+                                    .contextMenu { moveGroupMenu(for: row) }
+                            }
+                            .onMove { source, destination in
+                                guard !searching else { return }
+                                store.moveAssetsInGroup(groupId: summary.id, from: source, to: destination)
+                            }
                         }
                     }
-                }
-            } header: {
-                Button {
-                    isExpanded.wrappedValue.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: StrategyGroupStyle.symbol(for: summary.icon))
-                            .foregroundStyle(StrategyGroupStyle.color(for: summary.icon))
-                            .font(.caption)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("【\(summary.name)】（\(summary.assetCount)个资产）")
-                                .font(.caption).fontWeight(.semibold)
-                                .foregroundStyle(.primary)
-                            Text(store.hideNumbers
-                                 ? "市值 \(PrivacyStyle.masked) · 占比 \(PrivacyStyle.masked)"
-                                 : "市值 ¥\(money(summary.marketValue)) · 占比 \(pct(summary.weight))")
-                                .font(.caption2).monospacedDigit()
+                } header: {
+                    Button {
+                        isExpanded.wrappedValue.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: StrategyGroupStyle.symbol(for: summary.icon))
+                                .foregroundStyle(StrategyGroupStyle.color(for: summary.icon))
+                                .font(.caption)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("【\(summary.name)】（\(filteredAssets.count)个资产）")
+                                    .font(.caption).fontWeight(.semibold)
+                                    .foregroundStyle(.primary)
+                                Text(store.hideNumbers
+                                     ? "市值 \(PrivacyStyle.masked) · 占比 \(PrivacyStyle.masked)"
+                                     : "市值 ¥\(money(summary.marketValue)) · 占比 \(pct(summary.weight))")
+                                    .font(.caption2).monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
     }
 
     @ViewBuilder
     private var marketGroupedList: some View {
-        let grouped = Dictionary(grouping: store.perspectives) { $0.market?.rawValue ?? "UNSET" }
+        let filtered = store.perspectives.filter(matchesSearch)
+        let grouped = Dictionary(grouping: filtered) { $0.market?.rawValue ?? "UNSET" }
         let orderedMarkets: [(key: String, label: String)] = [
             ("US", "美国 (US)"), ("HK", "香港 (HK)"), ("CN", "中国内地 (CN)"),
             ("JP", "日本 (JP)"), ("SG", "新加坡 (SG)"), ("UNSET", "未设置市场"),
         ]
         let totalVal = store.perspectives.reduce(0.0) { $0 + $1.valueCny }
-        ForEach(orderedMarkets, id: \.key) { item in
-            if let rows = grouped[item.key], !rows.isEmpty {
-                let sumVal = rows.reduce(0.0) { $0 + $1.valueCny }
-                let share = totalVal > 0 ? sumVal / totalVal : 0
-                Section {
-                    ForEach(rows) { row in
-                        rowCell(row).tag(row.assetKey)
-                            .contextMenu { moveGroupMenu(for: row) }
-                    }
-                } header: {
-                    HStack {
-                        Text("\(item.label)（\(rows.count)）")
-                            .font(.caption).fontWeight(.semibold)
-                        Spacer()
-                        Text(store.hideNumbers ? PrivacyStyle.masked : "¥\(money(sumVal)) · \(pct(share))")
-                            .font(.caption2).monospacedDigit()
-                            .foregroundStyle(.secondary)
+        if filtered.isEmpty && !trimmedSearch.isEmpty {
+            Text("没有匹配「\(trimmedSearch)」的标的")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(orderedMarkets, id: \.key) { item in
+                if let rows = grouped[item.key], !rows.isEmpty {
+                    let sumVal = rows.reduce(0.0) { $0 + $1.valueCny }
+                    let share = totalVal > 0 ? sumVal / totalVal : 0
+                    Section {
+                        ForEach(rows) { row in
+                            rowCell(row).tag(row.assetKey)
+                                .contextMenu { moveGroupMenu(for: row) }
+                        }
+                    } header: {
+                        HStack {
+                            Text("\(item.label)（\(rows.count)）")
+                                .font(.caption).fontWeight(.semibold)
+                            Spacer()
+                            Text(store.hideNumbers ? PrivacyStyle.masked : "¥\(money(sumVal)) · \(pct(share))")
+                                .font(.caption2).monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -208,7 +275,6 @@ public struct AssetPerspectiveView: View {
 
     private func consumePendingSelection() {
         guard let key = store.pendingAssetSelection else { return }
-        // 标的可能已被删除：仍清空意图，但不改当前选中，避免选中一个不存在的行。
         if store.perspectives.contains(where: { $0.assetKey == key }) {
             selectedKey = key
         }
@@ -216,12 +282,26 @@ public struct AssetPerspectiveView: View {
     }
 
     private func rowCell(_ row: AssetPerspectiveRow) -> some View {
-        HStack {
-            Circle().fill(AssetClassStyle.color(row.assetClass)).frame(width: 10, height: 10)
+        let dirty = store.isAssetDirty(row.assetKey)
+        let displayName = store.holdingDrafts[row.assetKey]?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleText = (displayName?.isEmpty == false ? displayName! : row.name)
+        return HStack(spacing: 8) {
+            Circle().fill(AssetClassStyle.color(row.assetClass)).frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.name).font(.body)
+                HStack(spacing: 5) {
+                    Text(titleText)
+                        .font(.body)
+                        .lineLimit(1)
+                    if dirty {
+                        Circle()
+                            .fill(.orange)
+                            .frame(width: 7, height: 7)
+                            .help("该标的有未保存的草稿修改")
+                    }
+                }
                 Text(row.assetKey + " · " + AssetClassStyle.displayName(row.assetClass))
                     .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
@@ -247,90 +327,158 @@ public struct AssetDetailView: View {
     @State private var confirmDelete = false
 
     public var body: some View {
+        let isDirty = store.isAssetDirty(row.assetKey)
+        let draftName = store.holdingDrafts[row.assetKey]?.name ?? row.name
+        let isNameBlank = draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Circle().fill(AssetClassStyle.color(row.assetClass)).frame(width: 16, height: 16)
-                    Text(row.name).font(.title2).fontWeight(.semibold)
+                HStack(spacing: 10) {
+                    Circle().fill(AssetClassStyle.color(row.assetClass)).frame(width: 14, height: 14)
+                    Text(isNameBlank ? row.name : draftName.trimmingCharacters(in: .whitespacesAndNewlines))
+                        .font(.title2).fontWeight(.semibold)
+                    if isDirty {
+                        Text("未保存")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.orange.opacity(0.14), in: Capsule())
+                    }
                     Spacer()
                     Button(role: .destructive) { confirmDelete = true } label: {
                         Label("删除标的", systemImage: "trash")
                     }
                 }
-                detailRow("标的代码", row.assetKey)
-                detailRow("资产类别", AssetClassStyle.displayName(row.assetClass))
-                HStack {
-                    Text("策略分组").foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("", selection: Binding(
-                        get: { row.strategyGroupId },
-                        set: { store.assignAssetsToStrategyGroup(assetKeys: [row.assetKey], groupId: $0) }
-                    )) {
-                        ForEach(store.strategyGroups) { grp in
-                            Text(grp.name).tag(grp.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 180)
-                }
-                detailRow("市场", marketText(row.market))
-                    .help(Text("市场是闭集（US/HK/CN/JP/SG），从标的代码推断或由你指定；「池」由它派生：中国内地 → 境内，其余 → 境外。"))
-                detailRow("池", AssetClassStyle.poolName(row.pool))
-                detailRow("币种", row.currency)
-                detailRow("权重", store.hideNumbers ? PrivacyStyle.masked : pct(row.weight))
-                if let p = row.latestPrice {
-                    detailRow("最后价", store.hideNumbers ? PrivacyStyle.masked : String(format: "%.4f", p))
-                }
-                if let d = row.latestDate { detailRow("最后日期", d) }
-                detailRow("市值 (" + row.currency + ")",
-                          store.hideNumbers ? PrivacyStyle.masked : CurrencyStyle.symbol(row.currency) + money(row.value))
-                detailRow("市值 (折人民币)", store.hideNumbers ? PrivacyStyle.masked : money(row.valueCny) + " ¥")
-                detailRow("成本 (折人民币)", store.hideNumbers ? PrivacyStyle.masked : money(row.costCny) + " ¥")
-                pnlRow("未实现资本利得", row.unrealizedPnl)
-                detailRow("收益率", store.hideNumbers ? PrivacyStyle.masked : pct(row.returnRate))
 
-                // 股息 (自动抓取, 不可手改): 四个指定字段 + 对照/依据行.
-                if let d = row.dividend {
-                    Divider()
-                    dividendCurrencyRow(
-                        "前年股息", amount: d.prevPrevTotal, d: d,
-                        help: "\(d.yearPrevPrev) 年按除息日归入的每股股息合计 × 份额（\(d.currency)，税前）。")
-                    dividendCurrencyRow(
-                        "去年股息", amount: d.prevTotal, d: d,
-                        help: "\(d.yearPrev) 年按除息日归入的每股股息合计 × 份额（\(d.currency)，税前）。")
-                    dividendCurrencyRow(
-                        "今年预计股息 (" + d.currency + ")", amount: d.estimatedTotal, d: d,
-                        help: "= max(0, 2×去年每股股息 − 前年每股股息) × 份额（\(d.currency)，税前）；负值按 0 计。")
-                    dividendCnyRow(
-                        "今年预计股息 (折人民币)", value: d.estimatedTotalCny, d: d,
-                        help: "= 今年预计股息（\(d.currency)，税前）× 汇率 × (1 − 股息税率)。")
-                    dividendCnyRow(
-                        "今年已发生股息 (折人民币)", value: d.actualYtdCny, d: d,
-                        help: "\(d.yearCurrent) 年已除息的股息合计 × 份额 × 汇率 × (1 − 股息税率)，用于对照「今年预计」的偏差。")
-                    detailRow("去年每股股息 (\(d.yearPrev), \(d.currency))", perShareText(d.perSharePrev, d: d))
-                    detailRow("前年每股股息 (\(d.yearPrevPrev), \(d.currency))", perShareText(d.perSharePrevPrev, d: d))
-                    detailRow("股息数据来源", dividendSourceText(d))
-                }
-
-                GroupBox("编辑持仓（改完点右下角「保存」）") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("币种").foregroundStyle(.secondary)
-                            Spacer()
-                            Picker("", selection: store.holdingCurrencyBinding(row.assetKey)) {
-                                ForEach(AppStore.currencyOptions, id: \.self) { c in
-                                    Text(c).tag(c)
-                                }
+                // 基本信息与估值卡片
+                VStack(alignment: .leading, spacing: 2) {
+                    detailRow("标的代码", row.assetKey)
+                    detailRow("资产类别", AssetClassStyle.displayName(row.assetClass))
+                    HStack {
+                        Text("策略分组").foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { row.strategyGroupId },
+                            set: { store.assignAssetsToStrategyGroup(assetKeys: [row.assetKey], groupId: $0) }
+                        )) {
+                            ForEach(store.strategyGroups) { grp in
+                                Text(grp.name).tag(grp.id)
                             }
-                            .labelsHidden().frame(width: 120)
                         }
-                        let ccy = store.holdingDrafts[row.assetKey]?.currency ?? row.currency
-                        editableField("份额 / 数量", store.holdingBinding(row.assetKey, \.quantity))
-                        editableField("成本 (" + ccy + ")", store.holdingBinding(row.assetKey, \.costBasis))
-                        Text("市值 = 份额 × 最后价，自动抓取计算，无需手填").font(.caption).foregroundStyle(.secondary)
+                        .labelsHidden()
+                        .frame(width: 180)
                     }
-                    .padding(6)
+                    .padding(.vertical, 4)
+                    detailRow("市场", marketText(row.market))
+                        .help(Text("市场是闭集（US/HK/CN/JP/SG），从标的代码推断或由你指定；「池」由它派生：中国内地 → 境内，其余 → 境外。"))
+                    detailRow("池", AssetClassStyle.poolName(row.pool))
+                    detailRow("币种", row.currency)
+                    detailRow("权重", store.hideNumbers ? PrivacyStyle.masked : pct(row.weight))
+                    if let p = row.latestPrice {
+                        detailRow("最后价", store.hideNumbers ? PrivacyStyle.masked : String(format: "%.4f", p))
+                    }
+                    if let d = row.latestDate { detailRow("最后日期", d) }
+                    detailRow("市值 (" + row.currency + ")",
+                              store.hideNumbers ? PrivacyStyle.masked : CurrencyStyle.symbol(row.currency) + money(row.value))
+                    detailRow("市值 (折人民币)", store.hideNumbers ? PrivacyStyle.masked : money(row.valueCny) + " ¥")
+                    detailRow("成本 (折人民币)", store.hideNumbers ? PrivacyStyle.masked : money(row.costCny) + " ¥")
+                    pnlRow("未实现资本利得", row.unrealizedPnl)
+                    detailRow("收益率", store.hideNumbers ? PrivacyStyle.masked : pct(row.returnRate))
                 }
+                .padding(16)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.06), lineWidth: 0.75))
+
+                // 股息卡片 (自动抓取, 只读)
+                if let d = row.dividend {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("股息数据").font(.headline).padding(.bottom, 4)
+                        dividendCurrencyRow(
+                            "前年股息", amount: d.prevPrevTotal, d: d,
+                            help: "\(d.yearPrevPrev) 年按除息日归入的每股股息合计 × 份额（\(d.currency)，税前）。")
+                        dividendCurrencyRow(
+                            "去年股息", amount: d.prevTotal, d: d,
+                            help: "\(d.yearPrev) 年按除息日归入的每股股息合计 × 份额（\(d.currency)，税前）。")
+                        dividendCurrencyRow(
+                            "今年预计股息 (" + d.currency + ")", amount: d.estimatedTotal, d: d,
+                            help: "= max(0, 2×去年每股股息 − 前年每股股息) × 份额（\(d.currency)，税前）；负值按 0 计。")
+                        dividendCnyRow(
+                            "今年预计股息 (折人民币)", value: d.estimatedTotalCny, d: d,
+                            help: "= 今年预计股息（\(d.currency)，税前）× 汇率 × (1 − 股息税率)。")
+                        dividendCnyRow(
+                            "今年已发生股息 (折人民币)", value: d.actualYtdCny, d: d,
+                            help: "\(d.yearCurrent) 年已除息的股息合计 × 份额 × 汇率 × (1 − 股息税率)，用于对照「今年预计」的偏差。")
+                        detailRow("去年每股股息 (\(d.yearPrev), \(d.currency))", perShareText(d.perSharePrev, d: d))
+                        detailRow("前年每股股息 (\(d.yearPrevPrev), \(d.currency))", perShareText(d.perSharePrevPrev, d: d))
+                        detailRow("股息数据来源", dividendSourceText(d))
+                    }
+                    .padding(16)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.06), lineWidth: 0.75))
+                }
+
+                // 编辑名称与持仓卡片（就地保存 / 还原仅作用于当前选中标的）
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("编辑名称与持仓").font(.headline)
+                        if isDirty {
+                            Circle().fill(.orange).frame(width: 7, height: 7)
+                        }
+                        Spacer()
+                        Button("还原") {
+                            store.resetAssetDraft(key: row.assetKey)
+                        }
+                        .disabled(!isDirty)
+                        .help("仅还原当前标的的未保存草稿")
+
+                        Button("保存") {
+                            store.saveAssetDraft(key: row.assetKey)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!isDirty || isNameBlank)
+                        .help("仅保存当前标的的名称与持仓修改")
+                    }
+
+                    Divider()
+
+                    HStack {
+                        Text("资产名称").foregroundStyle(.secondary)
+                        Spacer()
+                        TextField("输入资产名称", text: store.holdingNameBinding(row.assetKey))
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 220)
+                    }
+                    if isNameBlank {
+                        Text("资产名称不能为空")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+
+                    HStack {
+                        Text("币种").foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("", selection: store.holdingCurrencyBinding(row.assetKey)) {
+                            ForEach(AppStore.currencyOptions, id: \.self) { c in
+                                Text(c).tag(c)
+                            }
+                        }
+                        .labelsHidden().frame(width: 120)
+                    }
+                    let ccy = store.holdingDrafts[row.assetKey]?.currency ?? row.currency
+                    editableField("份额 / 数量", store.holdingBinding(row.assetKey, \.quantity))
+                    editableField("成本 (" + ccy + ")", store.holdingBinding(row.assetKey, \.costBasis))
+                    Text("市值 = 份额 × 最后价，自动抓取计算，无需手填；此处「保存 / 还原」仅针对当前标的。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(16)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(isDirty ? Color.orange.opacity(0.45) : .primary.opacity(0.06), lineWidth: isDirty ? 1.0 : 0.75)
+                )
             }
             .padding()
         }
@@ -351,13 +499,13 @@ public struct AssetDetailView: View {
                 Text(PrivacyStyle.masked)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .frame(width: 200, alignment: .trailing)
+                    .frame(width: 220, alignment: .trailing)
             } else {
                 TextField("", value: value, format: .number)
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
-                    .frame(width: 200)
+                    .frame(width: 220)
             }
         }
     }
@@ -369,12 +517,10 @@ public struct AssetDetailView: View {
 
     // MARK: 股息 (只读, 自动抓取)
 
-    /// 市场行 — nil = 未设置且从代码推断不出，池随即回退到币种口径。
     private func marketText(_ m: AssetMarket?) -> String {
         m?.displayLabel ?? "未设置（按币种回退）"
     }
 
-    /// 原币金额行 — nil (数据源无覆盖 / 抓取失败) 显示「—」.
     private func dividendCurrencyRow(_ label: String, amount: Double?,
                                      d: AssetDividend, help: String) -> some View {
         let text: String
@@ -387,7 +533,6 @@ public struct AssetDetailView: View {
         return detailRow(label, text).help(Text(help))
     }
 
-    /// 折人民币金额行 — 缺汇率时明确显示「缺汇率」而不是静默按 1.0 折算.
     private func dividendCnyRow(_ label: String, value: Double?,
                                 d: AssetDividend, help: String) -> some View {
         let text: String

@@ -12,11 +12,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.portfoliomanager.android.domain.UiDensity
 
 /** 全局尺寸与层级 Design Token：统一圆角、间距、分割线、悬浮底栏与留白。 */
 object LedgerDimens {
@@ -24,17 +24,66 @@ object LedgerDimens {
     val CardRadius: Dp = 18.dp
     val HeroCardRadius: Dp = 20.dp
     val DialogRadius: Dp = 24.dp
-    val FloatingBarRadius: Dp = 32.dp
-    val FloatingBarHeight: Dp = 62.dp
+    val FloatingBarRadius: Dp = 30.dp
+    val FloatingBarHeight: Dp = 60.dp
     val FloatingBarHorizontalMargin: Dp = 16.dp
     val FloatingBarBottomMargin: Dp = 10.dp
     val DividerThickness: Dp = 0.5.dp
-    val RowIconSize: Dp = 32.dp
+    val RowIconSize: Dp = 34.dp
     val RowDividerInset: Dp = 56.dp
-    val TransferFabSize: Dp = 54.dp
-    val TransferFabBottomOffset: Dp = 88.dp
-    val ScrollBottomClearance: Dp = 108.dp
-    val AccountsScrollBottomClearance: Dp = 164.dp
+    val MinTouchTarget: Dp = 40.dp
+    val TransferFabSize: Dp = 52.dp
+    val TransferFabBottomOffset: Dp = 84.dp
+    val ScrollBottomClearance: Dp = 104.dp
+    val AccountsScrollBottomClearance: Dp = 156.dp
+}
+
+/** 密度感知间距与圆角 Token：替代全局 Density 强制缩放，保证所有触控热区 ≥40dp。 */
+data class LedgerSpacingTokens(
+    val density: UiDensity,
+    val screenHorizontal: Dp,
+    val sectionGap: Dp,
+    val cardPaddingHorizontal: Dp,
+    val cardPaddingVertical: Dp,
+    val rowPaddingHorizontal: Dp,
+    val rowPaddingVertical: Dp,
+    val cardRadius: Dp,
+    val heroCardRadius: Dp,
+    val rowIconSize: Dp,
+    val minTouchTarget: Dp,
+)
+
+fun ledgerSpacingTokens(density: UiDensity): LedgerSpacingTokens = when (density) {
+    UiDensity.COMPACT -> LedgerSpacingTokens(
+        density = UiDensity.COMPACT,
+        screenHorizontal = 14.dp,
+        sectionGap = 10.dp,
+        cardPaddingHorizontal = 14.dp,
+        cardPaddingVertical = 11.dp,
+        rowPaddingHorizontal = 14.dp,
+        rowPaddingVertical = 9.dp,
+        cardRadius = 16.dp,
+        heroCardRadius = 20.dp,
+        rowIconSize = 32.dp,
+        minTouchTarget = LedgerDimens.MinTouchTarget,
+    )
+    UiDensity.STANDARD -> LedgerSpacingTokens(
+        density = UiDensity.STANDARD,
+        screenHorizontal = 16.dp,
+        sectionGap = 14.dp,
+        cardPaddingHorizontal = 16.dp,
+        cardPaddingVertical = 14.dp,
+        rowPaddingHorizontal = 16.dp,
+        rowPaddingVertical = 12.dp,
+        cardRadius = 18.dp,
+        heroCardRadius = 22.dp,
+        rowIconSize = 36.dp,
+        minTouchTarget = LedgerDimens.MinTouchTarget,
+    )
+}
+
+val LocalLedgerSpacing = staticCompositionLocalOf {
+    ledgerSpacingTokens(UiDensity.COMPACT)
 }
 
 // ---- 卡片记账品牌色板（图标与图表等固定品牌色） ----
@@ -374,53 +423,68 @@ private val DarkSemantics = LedgerSemanticColors(
 /** 数字统一启用等宽数字特性，金额纵向对齐不跳动。 */
 private fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")
 
-private fun tabularTypography(): Typography = with(Typography()) {
-    Typography(
-        displayLarge = displayLarge.tabular(),
-        displayMedium = displayMedium.tabular(),
-        displaySmall = displaySmall.tabular(),
-        headlineLarge = headlineLarge.tabular(),
-        headlineMedium = headlineMedium.tabular(),
-        headlineSmall = headlineSmall.tabular(),
-        titleLarge = titleLarge.tabular(),
-        titleMedium = titleMedium.tabular(),
-        titleSmall = titleSmall.tabular(),
-        bodyLarge = bodyLarge.tabular(),
-        bodyMedium = bodyMedium.tabular(),
-        bodySmall = bodySmall.tabular(),
-        labelLarge = labelLarge.tabular(),
-        labelMedium = labelMedium.tabular(),
-        labelSmall = labelSmall.tabular(),
-    )
+private fun ledgerTypography(density: UiDensity): Typography {
+    val base = Typography()
+    return when (density) {
+        UiDensity.COMPACT -> Typography(
+            displayLarge = base.displayLarge.copy(fontSize = 44.sp, lineHeight = 50.sp).tabular(),
+            displayMedium = base.displayMedium.copy(fontSize = 36.sp, lineHeight = 42.sp).tabular(),
+            displaySmall = base.displaySmall.copy(fontSize = 28.sp, lineHeight = 34.sp).tabular(),
+            headlineLarge = base.headlineLarge.copy(fontSize = 26.sp, lineHeight = 32.sp).tabular(),
+            headlineMedium = base.headlineMedium.copy(fontSize = 22.sp, lineHeight = 28.sp).tabular(),
+            headlineSmall = base.headlineSmall.copy(fontSize = 19.sp, lineHeight = 24.sp).tabular(),
+            titleLarge = base.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp).tabular(),
+            titleMedium = base.titleMedium.copy(fontSize = 15.sp, lineHeight = 20.sp).tabular(),
+            titleSmall = base.titleSmall.copy(fontSize = 13.5.sp, lineHeight = 18.sp).tabular(),
+            bodyLarge = base.bodyLarge.copy(fontSize = 14.5.sp, lineHeight = 20.sp).tabular(),
+            bodyMedium = base.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 18.sp).tabular(),
+            bodySmall = base.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp).tabular(),
+            labelLarge = base.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp).tabular(),
+            labelMedium = base.labelMedium.copy(fontSize = 11.5.sp, lineHeight = 15.sp).tabular(),
+            labelSmall = base.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp).tabular(),
+        )
+        UiDensity.STANDARD -> Typography(
+            displayLarge = base.displayLarge.tabular(),
+            displayMedium = base.displayMedium.tabular(),
+            displaySmall = base.displaySmall.tabular(),
+            headlineLarge = base.headlineLarge.tabular(),
+            headlineMedium = base.headlineMedium.tabular(),
+            headlineSmall = base.headlineSmall.tabular(),
+            titleLarge = base.titleLarge.tabular(),
+            titleMedium = base.titleMedium.tabular(),
+            titleSmall = base.titleSmall.tabular(),
+            bodyLarge = base.bodyLarge.tabular(),
+            bodyMedium = base.bodyMedium.tabular(),
+            bodySmall = base.bodySmall.tabular(),
+            labelLarge = base.labelLarge.tabular(),
+            labelMedium = base.labelMedium.tabular(),
+            labelSmall = base.labelSmall.tabular(),
+        )
+    }
 }
 
-val LedgerTypography: Typography = tabularTypography()
+val LedgerTypography: Typography = ledgerTypography(UiDensity.COMPACT)
 
-/** 全局 UI 缩放比例：将界面各组件整体缩小至 80%，提升信息密度与单屏承载量。 */
-const val UI_COMPACT_SCALE: Float = 0.80f
-
-/** 主题入口：注入指定预设的亮/暗设计令牌与 80% 紧凑缩放密度，系统暗色为默认。 */
+/** 主题入口：注入亮/暗设计令牌与密度 Token（不修改全局 Density，保障触控热区 ≥40dp）。 */
 @Composable
 fun PortfolioManagerTheme(
     themePreset: LedgerThemePreset = LedgerThemePreset.CLASSIC_YELLOW,
+    uiDensity: UiDensity = UiDensity.COMPACT,
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
     val tokens = ledgerThemeTokens(themePreset, darkTheme)
-    val baseDensity = LocalDensity.current
-    val compactDensity = Density(
-        density = baseDensity.density * UI_COMPACT_SCALE,
-        fontScale = baseDensity.fontScale,
-    )
+    val spacing = ledgerSpacingTokens(uiDensity)
+    val typography = ledgerTypography(uiDensity)
     CompositionLocalProvider(
         LocalLedgerTheme provides tokens,
-        LocalDensity provides compactDensity,
+        LocalLedgerSpacing provides spacing,
     ) {
         MaterialTheme(
             colorScheme = ledgerColorScheme(tokens),
-            typography = LedgerTypography,
+            typography = typography,
         ) {
-            ProvideTextStyle(value = LedgerTypography.bodyMedium) { content() }
+            ProvideTextStyle(value = typography.bodyMedium) { content() }
         }
     }
 }

@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,8 +54,10 @@ import io.portfoliomanager.android.data.CsvImportReport
 import io.portfoliomanager.android.data.XlsxImportReport
 import io.portfoliomanager.android.domain.Account
 import io.portfoliomanager.android.domain.DefaultCatalog
+import io.portfoliomanager.android.domain.UiDensity
 import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LedgerThemePreset
+import io.portfoliomanager.android.ui.theme.LocalLedgerSpacing
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import io.portfoliomanager.android.ui.theme.ledgerThemeTokens
 
@@ -61,14 +65,17 @@ import io.portfoliomanager.android.ui.theme.ledgerThemeTokens
 @Composable
 fun SettingsScreen(
     state: MainUiState,
+    listState: LazyListState = rememberLazyListState(),
     safActions: SafActions,
     onSetDisplayCurrency: (String) -> Unit,
     onSaveFxRate: (String, Double, String) -> Unit,
     onRefreshFx: () -> Unit = {},
     onSelectTheme: (String) -> Unit,
+    onSelectUiDensity: (String) -> Unit = {},
     onOpenLanSync: () -> Unit = {},
 ) {
     val theme = LocalLedgerTheme.current
+    val spacing = LocalLedgerSpacing.current
     val accounts = state.allActiveAccounts
     var showImportJsonOptions by remember { mutableStateOf(false) }
     var showXlsxImportOptions by remember { mutableStateOf(false) }
@@ -78,9 +85,10 @@ fun SettingsScreen(
     var xlsxReport by remember { mutableStateOf<XlsxImportReport?>(null) }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().background(theme.pageBg).navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = LedgerDimens.ScrollBottomClearance),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = spacing.screenHorizontal, end = spacing.screenHorizontal, bottom = LedgerDimens.ScrollBottomClearance),
+        verticalArrangement = Arrangement.spacedBy(spacing.sectionGap),
     ) {
         item(key = "settings-title") {
             Column(modifier = Modifier.statusBarsPadding().padding(top = 10.dp, bottom = 2.dp)) {
@@ -208,6 +216,65 @@ fun SettingsScreen(
                                 )
                             }
                             if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = theme.hairline)
+                Text(
+                    text = "显示密度",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = theme.inkPrimary,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "通过间距与字号 Token 控制紧凑度，同时保持所有图标热区 ≥40dp",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = theme.textMuted,
+                )
+                Spacer(Modifier.height(8.dp))
+                val currentDensity = UiDensity.fromId(state.snapshot.syncMeta.uiDensity)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    UiDensity.entries.forEach { density ->
+                        val selected = density == currentDensity
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) theme.primary else theme.hairline,
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                                .clickable { onSelectUiDensity(density.id) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) theme.barBg.copy(alpha = 0.7f) else theme.trackGray.copy(alpha = 0.45f),
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = density.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) theme.primary else theme.inkPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    RadioButton(
+                                        selected = selected,
+                                        onClick = { onSelectUiDensity(density.id) },
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = density.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = theme.textMuted,
+                                )
+                            }
                         }
                     }
                 }

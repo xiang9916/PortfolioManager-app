@@ -41,6 +41,7 @@ import io.portfoliomanager.android.data.detectImportKind
 import io.portfoliomanager.android.data.extractIncomingUri
 import io.portfoliomanager.android.data.readUriBytesRobust
 import io.portfoliomanager.android.data.writeUriBytesRobust
+import io.portfoliomanager.android.domain.UiDensity
 import io.portfoliomanager.android.ui.AppNavigation
 import io.portfoliomanager.android.ui.MainViewModel
 import io.portfoliomanager.android.ui.SafActions
@@ -82,10 +83,13 @@ class MainActivity : ComponentActivity() {
         viewModel = vm
         setContent {
             val isDark = isSystemInDarkTheme()
-            // 根部只收集 themeId；搜索/提示等高频状态只在 AppNavigation 内部收集一次。
+            // 根部只收集 themeId 与 uiDensity；搜索/提示等高频状态只在 AppNavigation 内部收集一次。
             val themeId by remember(vm) {
                 vm.state.map { it.snapshot.syncMeta.themeId }.distinctUntilChanged()
             }.collectAsState(initial = vm.state.value.snapshot.syncMeta.themeId)
+            val uiDensityId by remember(vm) {
+                vm.state.map { it.snapshot.syncMeta.uiDensity }.distinctUntilChanged()
+            }.collectAsState(initial = vm.state.value.snapshot.syncMeta.uiDensity)
             val incomingFile by incomingImportFiles.collectAsState()
             LaunchedEffect(isDark) {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -97,6 +101,7 @@ class MainActivity : ComponentActivity() {
             }
             PortfolioManagerTheme(
                 themePreset = LedgerThemePreset.fromId(themeId),
+                uiDensity = UiDensity.fromId(uiDensityId),
                 darkTheme = isDark,
             ) {
                 PortfolioApp(

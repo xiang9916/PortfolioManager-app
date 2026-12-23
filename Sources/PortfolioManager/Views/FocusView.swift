@@ -22,7 +22,7 @@ struct FocusView: View {
         }
         .navigationTitle("特别关注")
         .toolbar { GlobalToolbarContent(store: store) }
-        .overlay(alignment: .top) { statusOverlay }
+        .overlay(alignment: .top) { StatusOverlayView(store: store) }
     }
 
     @ViewBuilder
@@ -276,27 +276,12 @@ struct FocusView: View {
         }
     }
 
-    private var statusOverlay: some View {
-        Group {
-            if let msg = store.statusMessage {
-                Text(msg)
-                    .font(.caption)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.top, 8)
-                    .task(id: msg) {
-                        try? await Task.sleep(for: .seconds(3))
-                        if store.statusMessage == msg { store.statusMessage = nil }
-                    }
-            }
-        }
-    }
-
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.06), lineWidth: 0.75))
     }
 }
 

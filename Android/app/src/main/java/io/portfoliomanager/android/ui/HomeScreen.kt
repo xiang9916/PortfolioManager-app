@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -53,8 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.portfoliomanager.android.domain.CategoryPeriodTotal
+import io.portfoliomanager.android.domain.HomePeriod
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.ui.theme.LedgerDimens
+import io.portfoliomanager.android.ui.theme.LocalLedgerSpacing
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import io.portfoliomanager.android.ui.theme.categoryCardBg
 import io.portfoliomanager.android.ui.theme.parseHexColor
@@ -63,12 +67,14 @@ import io.portfoliomanager.android.ui.theme.parseHexColor
 @Composable
 fun HomeScreen(
     state: MainUiState,
+    listState: LazyListState = rememberLazyListState(),
     onSetDisplayCurrency: (String) -> Unit,
     onCyclePeriod: () -> Unit,
     onShiftAnchor: (Long) -> Unit,
     onOpenEntry: (CalculatorEntryRequest) -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
+    val spacing = LocalLedgerSpacing.current
     var showCurrencyPicker by remember { mutableStateOf(false) }
     var expenseExpanded by rememberSaveable { mutableStateOf(true) }
     var incomeExpanded by rememberSaveable { mutableStateOf(true) }
@@ -80,8 +86,14 @@ fun HomeScreen(
     }
     val expenseRows = remember(expenseTotals) { expenseTotals.chunked(3) }
     val incomeRows = remember(incomeTotals) { incomeTotals.chunked(3) }
+    val periodBadge = when (state.homePeriod) {
+        HomePeriod.DAY -> "日"
+        HomePeriod.MONTH -> "月"
+        HomePeriod.YEAR -> "年"
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().background(theme.pageBg).navigationBarsPadding(),
         contentPadding = PaddingValues(bottom = LedgerDimens.ScrollBottomClearance),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -91,7 +103,10 @@ fun HomeScreen(
                 LedgerTopBar(
                     left = {
                         Row(
-                            modifier = Modifier.clip(RoundedCornerShape(50)).combinedClickable(onClick = { showCurrencyPicker = true }),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .combinedClickable(onClick = { showCurrencyPicker = true })
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -105,21 +120,52 @@ fun HomeScreen(
                     },
                     center = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { onShiftAnchor(-1L) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上一个周期", tint = theme.textMuted, modifier = Modifier.size(22.dp))
+                            IconButton(onClick = { onShiftAnchor(-1L) }, modifier = Modifier.size(spacing.minTouchTarget)) {
+                                Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上一个周期", tint = theme.textSecondary, modifier = Modifier.size(22.dp))
                             }
-                            Text(
-                                text = formatHomeAnchorLabel(state.homePeriod, state.homeAnchorDate, state.todayDate),
+                            Surface(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .combinedClickable(onClick = onCyclePeriod)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = theme.inkPrimary,
-                            )
-                            IconButton(onClick = { onShiftAnchor(1L) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下一个周期", tint = theme.textMuted, modifier = Modifier.size(22.dp))
+                                    .combinedClickable(onClick = onCyclePeriod),
+                                shape = RoundedCornerShape(50),
+                                color = theme.surface,
+                                border = BorderStroke(1.dp, theme.hairline),
+                                shadowElevation = 0.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = formatHomeAnchorLabel(state.homePeriod, state.homeAnchorDate, state.todayDate),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.inkPrimary,
+                                        maxLines = 1,
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = theme.barBg,
+                                    ) {
+                                        Text(
+                                            text = periodBadge,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.primary,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.KeyboardArrowDown,
+                                        contentDescription = "切换周期（日/月/年）",
+                                        tint = theme.textMuted,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { onShiftAnchor(1L) }, modifier = Modifier.size(spacing.minTouchTarget)) {
+                                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下一个周期", tint = theme.textSecondary, modifier = Modifier.size(22.dp))
                             }
                         }
                     },
@@ -133,7 +179,7 @@ fun HomeScreen(
                                     ),
                                 )
                             },
-                            size = 36.dp,
+                            size = spacing.minTouchTarget,
                             containerColor = theme.barBg,
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = "快速记账", tint = theme.primary, modifier = Modifier.size(22.dp))

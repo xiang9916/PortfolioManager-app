@@ -15,7 +15,8 @@ public struct HoldingEditor: Sendable {
     /// 用当前行重建草稿（`loadAll()` 时调用）。
     public mutating func seed(_ rows: [AssetPerspectiveRow]) {
         drafts = Dictionary(uniqueKeysWithValues: rows.map {
-            ($0.assetKey, HoldingDraft(quantity: $0.quantity,
+            ($0.assetKey, HoldingDraft(name: $0.name,
+                                       quantity: $0.quantity,
                                        costBasis: $0.costBasis,
                                        currency: $0.currency))
         })
@@ -31,35 +32,60 @@ public struct HoldingEditor: Sendable {
     }
 
     public mutating func setQuantity(_ key: String, _ value: Double) {
-        var d = draft(key)
-        d.quantity = value
-        drafts[key] = d
+        updateDraft(key) { $0.quantity = value }
+    }
+
+    public mutating func setName(_ key: String, _ value: String) {
+        updateDraft(key) { $0.name = value }
     }
 
     public mutating func setCostBasis(_ key: String, _ value: Double) {
-        var d = draft(key)
-        d.costBasis = value
-        drafts[key] = d
+        updateDraft(key) { $0.costBasis = value }
     }
 
     public mutating func setCurrency(_ key: String, _ value: String) {
-        var d = draft(key)
-        d.currency = value
-        drafts[key] = d
+        updateDraft(key) { $0.currency = value }
     }
 
-    /// 是否有未保存的修改：以当前行逐字段比较。
-    /// 行已不存在的草稿不计（删除标的时不该留下「未保存」的假象）。
-    public func isDirty(against rows: [AssetPerspectiveRow]) -> Bool {
+    private mutating func updateDraft(_ key: String, _ mutate: (inout HoldingDraft) -> Void) {
+        var draft = self.draft(key)
+        mutate(&draft)
+        drafts[key] = draft
+    }
+
+    /// 单只标的是否有未保存的修改：名称（忽略首尾空白）与持仓字段逐项比较。
+    /// 行已不存在时不计脏。
+    public func isDirty(key: String, against rows: [AssetPerspectiveRow]) -> Bool {
+        guard let row = rows.first(where: { $0.assetKey == key }) else { return false }
+        return differs(draft(key), from: row)
+    }
+
+    /// 所有仍有未保存修改的标的 key；行已不存在的草稿不计。
+    public func dirtyKeys(against rows: [AssetPerspectiveRow]) -> Set<String> {
         let byKey = Dictionary(uniqueKeysWithValues: rows.map { ($0.assetKey, $0) })
-        for (key, draft) in drafts {
-            guard let row = byKey[key] else { continue }
-            if draft.quantity != row.quantity
-                || draft.costBasis != row.costBasis
-                || draft.currency != row.currency {
-                return true
-            }
-        }
-        return false
+        return Set(drafts.compactMap { key, draft in
+            guard let row = byKey[key], differs(draft, from: row) else { return nil }
+            return key
+        })
+    }
+
+    /// 是否有未保存的修改：以当前行逐字段比较，行已不存在的草稿不计。
+    public func isDirty(against rows: [AssetPerspectiveRow]) -> Bool {
+        !dirtyKeys(against: rows).isEmpty
+    }
+
+    /// 将单只标的草稿还原为当前行的值（名称 / 份额 / 成本 / 币种）。
+    public mutating func reset(_ key: String, against row: AssetPerspectiveRow) {
+        drafts[key] = HoldingDraft(name: row.name,
+                                   quantity: row.quantity,
+                                   costBasis: row.costBasis,
+                                   currency: row.currency)
+    }
+
+    private func differs(_ draft: HoldingDraft, from row: AssetPerspectiveRow) -> Bool {
+        draft.name.trimmingCharacters(in: .whitespacesAndNewlines) != row.name
+            || draft.quantity != row.quantity
+            || draft.costBasis != row.costBasis
+            || draft.currency != row.currency
     }
 }

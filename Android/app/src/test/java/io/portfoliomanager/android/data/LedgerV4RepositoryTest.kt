@@ -15,6 +15,7 @@ import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.StrategyGroup
 import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.domain.UiDensity
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,6 +160,35 @@ class LedgerV4RepositoryTest {
             assertEquals(999999.0, def.sortOrder, 1e-9)
         } finally {
             repo.close()
+        }
+    }
+
+    @Test
+    fun uiDensityDefaultsCompactPersistsIndependentlyAndSurvivesReopen() {
+        val repo = newRepository()
+        try {
+            val meta = repo.loadSnapshot().syncMeta
+            assertEquals("compact", meta.uiDensity)
+            assertEquals(UiDensity.COMPACT.id, meta.uiDensity)
+
+            repo.setThemeId("mint_lilac")
+            repo.setUiDensity(UiDensity.STANDARD.id)
+            val updated = repo.loadSnapshot().syncMeta
+            assertEquals("standard", updated.uiDensity)
+            assertEquals("mint_lilac", updated.themeId)
+        } finally {
+            repo.close()
+        }
+
+        val reopened = newRepository()
+        try {
+            val meta = reopened.loadSnapshot().syncMeta
+            assertEquals("standard", meta.uiDensity)
+            assertEquals("mint_lilac", meta.themeId)
+            reopened.setUiDensity(UiDensity.COMPACT.id)
+            assertEquals("compact", reopened.loadSnapshot().syncMeta.uiDensity)
+        } finally {
+            reopened.close()
         }
     }
 

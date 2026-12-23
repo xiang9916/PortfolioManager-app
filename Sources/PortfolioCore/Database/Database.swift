@@ -215,6 +215,15 @@ public final class Database {
         }
     }
 
+    /// Update the display name of one asset (资产明细改名).
+    public func updateAssetName(key: String, name: String) throws {
+        let stmt = try prepared("UPDATE assets SET name = ? WHERE key = ?")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, name)
+        bindText(stmt, 2, key)
+        try stepOnce(stmt)
+    }
+
     public func upsertHoldings(_ holdings: [Holding]) throws {
         try inTransaction {
             let stmt = try prepared("INSERT OR REPLACE INTO holdings(asset_key, quantity, cost_basis, currency, as_of_date) VALUES(?,?,?,?,?)")

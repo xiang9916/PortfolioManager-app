@@ -156,6 +156,7 @@ public final class AppStore {
     public var testTickersUsed: [String] = []
 
     public var statusMessage: String?
+    public var errorMessage: String?
     public var lastUpdated: String?
 
     /// 「一次优化运行」的编排（Core 的 module）。主运行与新标的测试共用同一个实例，
@@ -253,6 +254,7 @@ public final class AppStore {
             fxRates = try db.fetchFxRates()
             desk.replaceAll(try repository.fetchQuarterlyReports())
             lastUpdated = DateFormatters.nowISO()
+            errorMessage = nil
             statusMessage = nil
         } catch {
             valuationWarnings = []
@@ -301,19 +303,81 @@ public final class AppStore {
 
     /// 脏判定在 Core 的 `HoldingEditor`（有单测）。
     public var hasUnsavedChanges: Bool { editor.isDirty(against: perspectives) }
+    public var dirtyAssetKeys: Set<String> { editor.dirtyKeys(against: perspectives) }
 
-    /// Persist all holding drafts back to the holdings table and reload.
-    public func savePerspectives() {
+    public func isAssetDirty(_ key: String) -> Bool {
+        editor.isDirty(key: key, against: perspectives)
+    }
+
+    /// A two-way Binding into a holding draft's asset name.
+    public func holdingNameBinding(_ key: String) -> Binding<String> {
+        Binding(
+            get: { self.editor.draft(key).name },
+            set: { value in self.editor.setName(key, value) }
+        )
+    }
+
+    /// 持久化单个标的的名称（有改动时）与持仓，并保留其余未保存草稿。
+    public func saveAssetDraft(key: String) {
+        let draft = editor.draft(key)
+        let trimmedName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            errorMessage = "资产名称不能为空"
+            return
+        }
+        guard let row = perspectives.first(where: { $0.assetKey == key }) else { return }
+        let otherKeys = editor.dirtyKeys(against: perspectives).subtracting([key])
+        let otherDrafts = Dictionary(uniqueKeysWithValues: otherKeys.map { ($0, editor.draft($0)) })
         do {
-            for (key, draft) in editor.drafts {
-                try db.updateHolding(assetKey: key, quantity: draft.quantity,
-                                     costBasis: draft.costBasis, currency: draft.currency)
-            }
+            try writeDraft(key: key, draft: draft, row: row)
             loadAll()
+            let merged = editor.drafts.merging(otherDrafts) { _, preserved in preserved }
+            editor.restore(merged)
+            errorMessage = nil
             statusMessage = "已保存"
         } catch {
             statusMessage = "保存失败: \(error)"
         }
+    }
+
+    /// 仅将当前选中标的的草稿还原为 perspectives 中对应行的当前值。
+    public func resetAssetDraft(key: String) {
+        guard let row = perspectives.first(where: { $0.assetKey == key }) else { return }
+        editor.reset(key, against: row)
+    }
+
+    /// Persist all dirty holding drafts back to the holdings table and reload.
+    public func savePerspectives() {
+        let rowsByKey = Dictionary(uniqueKeysWithValues: perspectives.map { ($0.assetKey, $0) })
+        var pending: [(key: String, draft: HoldingDraft, row: AssetPerspectiveRow)] = []
+        for key in editor.dirtyKeys(against: perspectives) {
+            guard let row = rowsByKey[key] else { continue }
+            let draft = editor.draft(key)
+            guard !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                errorMessage = "资产名称不能为空"
+                return
+            }
+            pending.append((key, draft, row))
+        }
+        do {
+            for item in pending {
+                try writeDraft(key: item.key, draft: item.draft, row: item.row)
+            }
+            loadAll()
+            errorMessage = nil
+            statusMessage = "已保存"
+        } catch {
+            statusMessage = "保存失败: \(error)"
+        }
+    }
+
+    private func writeDraft(key: String, draft: HoldingDraft, row: AssetPerspectiveRow) throws {
+        let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name != row.name {
+            try db.updateAssetName(key: key, name: name)
+        }
+        try db.updateHolding(assetKey: key, quantity: draft.quantity,
+                             costBasis: draft.costBasis, currency: draft.currency)
     }
 
     /// A two-way Binding into a holding draft's Double field.

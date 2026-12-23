@@ -36,6 +36,7 @@ import io.portfoliomanager.android.domain.SecuritiesValuation
 import io.portfoliomanager.android.domain.StrategyGroup
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.domain.UiDensity
 import io.portfoliomanager.android.domain.ValuationEngine
 import io.portfoliomanager.android.ui.theme.LedgerThemePreset
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -676,17 +677,57 @@ class MainViewModel(
         }
     }
 
-    /** 按月切换；回到本月时自动选中今天，其余月份清空选中日期；只重算月度统计。 */
+    /** 乐观切换显示密度：立即复用现有缓存，后台只写 ui_density，不重读八张表。 */
+    fun setUiDensity(densityId: String) {
+        val density = UiDensity.entries.firstOrNull { it.id == densityId.trim() }
+        if (density == null) {
+            reportError("未知显示密度：$densityId")
+            return
+        }
+        val current = _state.value
+        val previousDensity = current.snapshot.syncMeta.uiDensity
+        if (previousDensity != density.id) {
+            _state.value = current.copy(
+                snapshot = current.snapshot.copy(
+                    syncMeta = current.snapshot.syncMeta.copy(uiDensity = density.id),
+                ),
+                errorMessage = null,
+            )
+        }
+        if (closed) return
+        runCatching {
+            executor.execute {
+                val outcome = runCatching { repository.setUiDensity(density.id) }
+                outcome.onFailure { error ->
+                    post {
+                        val latest = _state.value
+                        val revert = latest.snapshot.syncMeta.uiDensity == density.id
+                        _state.value = latest.copy(
+                            snapshot = if (revert) {
+                                latest.snapshot.copy(
+                                    syncMeta = latest.snapshot.syncMeta.copy(uiDensity = previousDensity),
+                                )
+                            } else {
+                                latest.snapshot
+                            },
+                            errorMessage = "保存显示密度失败：${error.userFacingMessage()}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** 按月切换；切换月份时清空选中日期避免跨月残留旧筛选；只重算月度统计。 */
     fun shiftMonth(delta: Long) {
         val current = _state.value
         val month = runCatching { YearMonth.parse(current.selectedYearMonth) }.getOrDefault(YearMonth.now())
         val target = month.plusMonths(delta)
         val key = target.toString()
-        val selected = if (target == YearMonth.now()) today() else null
-        if (key == current.selectedYearMonth && selected == current.selectedCalendarDate) return
+        if (key == current.selectedYearMonth) return
         _state.value = current.copy(
             selectedYearMonth = key,
-            selectedCalendarDate = selected,
+            selectedCalendarDate = null,
             derivedIndex = derivedFor(current, selectedYearMonth = key),
         )
     }

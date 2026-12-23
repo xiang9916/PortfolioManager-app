@@ -103,6 +103,18 @@ data class LedgerTransaction(
     val subcategory: String? = null,
 )
 
+/** 列表信息密度预设（id 持久化到 sync_meta.ui_density）。 */
+enum class UiDensity(val id: String, val label: String, val subtitle: String) {
+    COMPACT("compact", "紧凑", "高信息密度，单屏展示更多内容"),
+    STANDARD("standard", "标准", "舒展间距与字号，阅读更轻松");
+
+    companion object {
+        /** 缺失或未知 id 一律回退到紧凑。 */
+        fun fromId(id: String?): UiDensity =
+            entries.firstOrNull { it.id == id?.trim() } ?: COMPACT
+    }
+}
+
 /** 增量同步元数据。 */
 @Immutable
 data class SyncMeta(
@@ -110,6 +122,7 @@ data class SyncMeta(
     val lastSyncAt: Long? = null,
     val schemaVersion: Int = LEDGER_SCHEMA_VERSION,
     val themeId: String = "classic_yellow",
+    val uiDensity: String = UiDensity.COMPACT.id,
 )
 
 /** 主页周期切换：今天 / 本月 / 今年。 */

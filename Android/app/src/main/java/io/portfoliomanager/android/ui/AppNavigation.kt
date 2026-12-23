@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -111,6 +112,11 @@ fun AppNavigation(
     var csvReport by remember { mutableStateOf<CsvImportReport?>(null) }
     var xlsxReport by remember { mutableStateOf<XlsxImportReport?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val homeListState = rememberLazyListState()
+    val accountsListState = rememberLazyListState()
+    val detailsRecordsListState = rememberLazyListState()
+    val detailsChartsListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
     selectedTab = selectedTab.coerceIn(0, NAV_TABS.lastIndex)
 
     LaunchedEffect(state.snackbarMessage) {
@@ -141,6 +147,7 @@ fun AppNavigation(
             when (selectedTab) {
                 0 -> HomeScreen(
                     state = state,
+                    listState = homeListState,
                     onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
                     onCyclePeriod = { viewModel.cycleHomePeriod() },
                     onShiftAnchor = { delta -> viewModel.shiftHomeAnchor(delta) },
@@ -148,6 +155,7 @@ fun AppNavigation(
                 )
                 1 -> AccountsScreen(
                     state = state,
+                    listState = accountsListState,
                     onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
                     onTogglePrivacy = { viewModel.togglePrivacyMasked() },
                     onSaveAccount = { account -> viewModel.saveAccount(account) },
@@ -181,6 +189,8 @@ fun AppNavigation(
                 )
                 2 -> DetailsScreen(
                     state = state,
+                    recordsListState = detailsRecordsListState,
+                    chartsListState = detailsChartsListState,
                     onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
                     onShiftMonth = { delta -> viewModel.shiftMonth(delta) },
                     onSelectDate = { date -> viewModel.selectCalendarDate(date) },
@@ -192,6 +202,7 @@ fun AppNavigation(
                 )
                 else -> SettingsScreen(
                     state = state,
+                    listState = settingsListState,
                     safActions = safActions,
                     onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
                     onSaveFxRate = { currency, rate, date ->
@@ -199,6 +210,7 @@ fun AppNavigation(
                     },
                     onRefreshFx = { viewModel.refreshFxRatesOnline() },
                     onSelectTheme = { themeId -> viewModel.setThemePreset(themeId) },
+                    onSelectUiDensity = { densityId -> viewModel.setUiDensity(densityId) },
                     onOpenLanSync = { showLanSync = true },
                 )
             }
@@ -559,13 +571,13 @@ private fun LedgerSnackbar(data: SnackbarData) {
                 if (isError) {
                     IconButton(
                         onClick = { data.dismiss() },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "关闭提示",
                             tint = theme.textMuted,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }

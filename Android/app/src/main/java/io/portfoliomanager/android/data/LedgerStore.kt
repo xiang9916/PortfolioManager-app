@@ -14,6 +14,7 @@ interface LedgerStore {
     fun close()
     fun loadSnapshot(): AppSnapshot
     fun setThemeId(themeId: String)
+    fun setUiDensity(densityId: String)
     fun upsertAccount(account: Account): Long
     fun softDeleteAccount(accountId: Long, deletedAt: Long = System.currentTimeMillis()): Int
     fun upsertCategory(category: Category): Long

@@ -27,6 +27,7 @@ import io.portfoliomanager.android.domain.Snapshot
 import io.portfoliomanager.android.domain.StrategyGroup
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.domain.UiDensity
 import io.portfoliomanager.android.domain.ValuationEngine
 import java.io.File
 import java.time.Instant
@@ -139,6 +140,17 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         val values = ContentValues().apply {
             put("key", "theme_id")
             put("value", themeId)
+        }
+        db.insertWithOnConflict("sync_meta", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** 持久化当前显示密度 id（sync_meta.ui_density）。 */
+    @Synchronized
+    override fun setUiDensity(densityId: String) {
+        val db = helper.writableDatabase
+        val values = ContentValues().apply {
+            put("key", "ui_density")
+            put("value", densityId)
         }
         db.insertWithOnConflict("sync_meta", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -1076,7 +1088,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         }
         if (deviceId.isBlank()) deviceId = UUID.randomUUID().toString()
         if (schemaVersion <= 0) schemaVersion = LEDGER_SCHEMA_VERSION
-        writeSyncMeta(db, deviceId, lastSyncAt, schemaVersion, local.themeId)
+        writeSyncMeta(db, deviceId, lastSyncAt, schemaVersion, local.themeId, local.uiDensity)
     }
 
 }
@@ -1167,6 +1179,7 @@ private fun readSyncMeta(db: SQLiteDatabase): SyncMeta {
         lastSyncAt = values["last_sync_at"]?.toLongOrNull(),
         schemaVersion = values["schema_version"]?.toIntOrNull() ?: LEDGER_SCHEMA_VERSION,
         themeId = values["theme_id"]?.takeIf { it.isNotBlank() } ?: "classic_yellow",
+        uiDensity = values["ui_density"]?.takeIf { it.isNotBlank() } ?: UiDensity.COMPACT.id,
     )
 }
 
@@ -1176,6 +1189,7 @@ private fun writeSyncMeta(
     lastSyncAt: Long?,
     schemaVersion: Int,
     themeId: String,
+    uiDensity: String,
 ) {
     fun writeEntry(key: String, value: String) {
         val values = ContentValues().apply {
@@ -1187,6 +1201,7 @@ private fun writeSyncMeta(
     writeEntry("device_id", deviceId)
     writeEntry("schema_version", schemaVersion.toString())
     writeEntry("theme_id", themeId)
+    writeEntry("ui_density", uiDensity)
     if (lastSyncAt == null) {
         db.delete("sync_meta", "key = ?", arrayOf("last_sync_at"))
     } else {
