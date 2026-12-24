@@ -30,3 +30,11 @@ Android/.gradle/
 Android/build/
 Android/*/build/
 Android/local.properties
+
+# Secrets & private notes (public repo safeguard)
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.private.md
