@@ -2,6 +2,7 @@
 
 package io.portfoliomanager.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -105,6 +106,7 @@ fun AccountsScreen(
     onDeleteStrategyGroup: (String) -> Unit = {},
     onReorderStrategyGroups: (List<String>) -> Unit = {},
     onAssignAssetsToStrategyGroup: (List<String>, String) -> Unit = { _, _ -> },
+    onOpenDailyNavHistory: () -> Unit = {},
 ) {
     val theme = LocalLedgerTheme.current
     val spacing = LocalLedgerSpacing.current
@@ -249,19 +251,52 @@ fun AccountsScreen(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        CircleIconButton(
-                            onClick = { showAddMenu = true },
-                            size = spacing.minTouchTarget,
-                            containerColor = theme.primary,
-                            contentColor = theme.heroOnSurface,
-                            contentDescription = "添加账户或持仓",
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { showTransfer = true }
+                                    .semantics {
+                                        role = Role.Button
+                                        contentDescription = "新建转账"
+                                    },
+                                shape = RoundedCornerShape(50),
+                                color = theme.surface,
+                                border = BorderStroke(1.dp, theme.hairline),
+                                shadowElevation = 0.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    SwapArrowsGlyph(tint = theme.primary, size = 15.dp)
+                                    Text(
+                                        text = "转账",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = theme.inkPrimary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            CircleIconButton(
+                                onClick = { showAddMenu = true },
+                                size = spacing.minTouchTarget,
+                                containerColor = theme.primary,
+                                contentColor = theme.heroOnSurface,
                                 contentDescription = "添加账户或持仓",
-                                tint = theme.heroOnSurface,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "添加账户或持仓",
+                                    tint = theme.heroOnSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -272,15 +307,16 @@ fun AccountsScreen(
                     state = state,
                     masked = masked,
                     onTogglePrivacy = onTogglePrivacy,
-                    onOpenFx = { showFxDialog = true },
+                    onOpenDailyNavHistory = onOpenDailyNavHistory,
                 )
             }
 
             if (state.missingFxCurrencies.isNotEmpty()) {
                 item(key = "accounts-fx-warning") {
                     InfoBanner(
-                        text = "缺少汇率：${state.missingFxCurrencies.sorted().joinToString("、")}（按 1:1 估算，可点击主卡右上角更新汇率）",
+                        text = "缺少汇率：${state.missingFxCurrencies.sorted().joinToString("、")}（按 1:1 估算，点此更新汇率）",
                         color = theme.expense,
+                        onClick = { showFxDialog = true },
                     )
                 }
             }
@@ -435,29 +471,6 @@ fun AccountsScreen(
                 )
             }
         }
-
-        // 右下角黄色圆形转账悬浮球 ⇄
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = LedgerDimens.TransferFabBottomOffset)
-                .size(LedgerDimens.TransferFabSize)
-                .clip(CircleShape)
-                .clickable { showTransfer = true }
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "新建转账"
-                },
-            shape = CircleShape,
-            color = theme.accent,
-            contentColor = theme.accentInk,
-            shadowElevation = 6.dp,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                SwapArrowsGlyph(tint = theme.accentInk, size = 24.dp)
-            }
-        }
     }
 
     if (showCurrencyPicker) {
@@ -467,6 +480,10 @@ fun AccountsScreen(
             onSelect = { code ->
                 onSetDisplayCurrency(code)
                 showCurrencyPicker = false
+            },
+            onManageFxRates = {
+                showCurrencyPicker = false
+                showFxDialog = true
             },
         )
     }

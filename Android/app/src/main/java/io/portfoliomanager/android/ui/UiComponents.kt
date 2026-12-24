@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -495,17 +496,21 @@ fun ConfirmDialog(
     )
 }
 
-/** 提示条：缺汇率、校验错误等轻量说明。 */
+/** 提示条：缺汇率、校验错误等轻量说明；支持可选点击直达处理。 */
 @Composable
 fun InfoBanner(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = LocalLedgerTheme.current.primary,
     icon: ImageVector = Icons.Filled.Info,
+    onClick: (() -> Unit)? = null,
 ) {
+    val shape = RoundedCornerShape(14.dp)
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clip(shape).clickable(onClick = onClick) else Modifier),
+        shape = shape,
         color = color.copy(alpha = 0.10f),
         contentColor = color,
     ) {
@@ -812,7 +817,7 @@ fun SettingsListRow(
     }
 }
 
-/** 展示币种切换胶囊（用于主页与账户页顶栏，替代含糊的「日常账本 / 所有」）。 */
+/** 展示币种切换胶囊（用于主页与账户页顶栏，带下拉箭头提示可点按）。 */
 @Composable
 fun CurrencyBadgePill(
     currencyCode: String,
@@ -829,9 +834,9 @@ fun CurrencyBadgePill(
         border = BorderStroke(0.5.dp, theme.primary.copy(alpha = 0.22f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Text(
                 text = currencyCode,
@@ -839,6 +844,12 @@ fun CurrencyBadgePill(
                 fontWeight = FontWeight.Bold,
                 color = theme.primary,
                 maxLines = 1,
+            )
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = "切换展示币种",
+                tint = theme.primary.copy(alpha = 0.78f),
+                modifier = Modifier.size(14.dp),
             )
         }
     }

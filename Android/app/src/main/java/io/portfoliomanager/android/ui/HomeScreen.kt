@@ -260,8 +260,17 @@ fun HomeScreen(
                         .clickable(onClick = onOpenDailyNavHistory)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(theme.barBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TrendLineGlyph(tint = theme.primary, size = 18.dp)
+                    }
+                    Spacer(Modifier.width(11.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "每日净值回溯",
@@ -274,8 +283,11 @@ fun HomeScreen(
                             text = subText,
                             style = MaterialTheme.typography.labelSmall,
                             color = theme.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
@@ -667,7 +679,6 @@ private fun CategoryGridCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(if (hasAmount) 1f else 0.62f)
                 .padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -691,7 +702,7 @@ private fun CategoryGridCard(
                 text = if (hasAmount) displayAmount else "—",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = if (hasAmount) FontWeight.Bold else FontWeight.Normal,
-                color = if (hasAmount) theme.inkPrimary else theme.textMuted,
+                color = if (hasAmount) theme.inkPrimary else theme.textMuted.copy(alpha = 0.65f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontSize = 13.5.sp,

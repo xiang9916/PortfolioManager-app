@@ -94,7 +94,7 @@ internal fun CollapsibleAccountGroupCard(
         color = container,
         contentColor = theme.inkPrimary,
         tonalElevation = 0.dp,
-        shadowElevation = if (theme.isDark) 0.dp else 1.dp,
+        shadowElevation = 0.dp,
         border = border,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

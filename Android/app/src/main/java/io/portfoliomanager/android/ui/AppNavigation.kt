@@ -2,9 +2,14 @@
 
 package io.portfoliomanager.android.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
@@ -195,6 +200,7 @@ fun AppNavigation(
                     onAssignAssetsToStrategyGroup = { keys, groupId ->
                         viewModel.assignAssetsToStrategyGroup(keys, groupId)
                     },
+                    onOpenDailyNavHistory = { showDailyNavHistory = true },
                 )
                 2 -> DetailsScreen(
                     state = state,
@@ -226,6 +232,23 @@ fun AppNavigation(
             }
         }
 
+        // 底部渐隐遮罩：让滚动到底栏后方的文字自然淡出，彻底消除半透明重影干扰
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(104.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            MaterialTheme.colorScheme.background.copy(alpha = 0.82f),
+                            MaterialTheme.colorScheme.background,
+                        ),
+                    ),
+                ),
+        )
+
         // 悬浮全圆角毛玻璃胶囊底栏
         LedgerBottomBar(
             selectedIndex = selectedTab,
@@ -249,6 +272,29 @@ fun AppNavigation(
                 .padding(start = 16.dp, end = 16.dp, bottom = 84.dp),
             snackbar = { data -> LedgerSnackbar(data) },
         )
+
+        // 全屏计算器记账层：直接挂载在 Activity 根容器内，共享真实 edge-to-edge 窗口与系统栏 insets，彻底杜绝底行裁切与顶栏灰条
+        AnimatedVisibility(
+            visible = calculatorRequest != null,
+            enter = slideInVertically(animationSpec = tween(220)) { it / 5 } + fadeIn(animationSpec = tween(180)),
+            exit = slideOutVertically(animationSpec = tween(180)) { it / 5 } + fadeOut(animationSpec = tween(150)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            calculatorRequest?.let { request ->
+                CalculatorEntrySheet(
+                    state = state,
+                    request = request,
+                    onDismiss = { calculatorRequest = null },
+                    onSave = { transaction, onDone ->
+                        viewModel.saveTransaction(transaction) { result -> onDone(result.isSuccess) }
+                    },
+                    onDelete = { transaction: LedgerTransaction ->
+                        viewModel.deleteTransaction(transaction.id)
+                        calculatorRequest = null
+                    },
+                )
+            }
+        }
     }
 
     if (showLanSync) {
@@ -266,21 +312,6 @@ fun AppNavigation(
         DailyNavHistoryDialog(
             state = state,
             onDismiss = { showDailyNavHistory = false },
-        )
-    }
-
-    calculatorRequest?.let { request ->
-        CalculatorEntrySheet(
-            state = state,
-            request = request,
-            onDismiss = { calculatorRequest = null },
-            onSave = { transaction, onDone ->
-                viewModel.saveTransaction(transaction) { result -> onDone(result.isSuccess) }
-            },
-            onDelete = { transaction: LedgerTransaction ->
-                viewModel.deleteTransaction(transaction.id)
-                calculatorRequest = null
-            },
         )
     }
 

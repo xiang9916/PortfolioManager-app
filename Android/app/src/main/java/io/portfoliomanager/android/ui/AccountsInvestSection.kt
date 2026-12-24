@@ -325,29 +325,34 @@ internal fun AccountsInvestCard(
                             val groupVal = groupPositions.sumOf { it.marketValueCny }
                             val groupShare = if (totalInvestCny > 0.0) groupVal / totalInvestCny * 100.0 else 0.0
                             val isGroupExpanded = collapsedStrategyGroups[grp.id] != true
-                            // 扁平化现代分组头：彻底消除多层卡片套娃
+                            // 扁平化现代分组头：左侧弹性占位 + 右侧金额/占比与箭头严格右对齐
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(theme.trackGray.copy(alpha = if (theme.isDark) 0.32f else 0.42f))
+                                    .background(theme.trackGray.copy(alpha = if (theme.isDark) 0.30f else 0.40f))
                                     .clickable { collapsedStrategyGroups[grp.id] = isGroupExpanded }
-                                    .padding(horizontal = spacing.cardPaddingHorizontal, vertical = 9.dp),
+                                    .padding(horizontal = spacing.cardPaddingHorizontal, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                StrategyGroupBadge(iconKey = grp.icon, sizeDp = 24)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = grp.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = theme.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                SubtleInlineTag("${groupPositions.size}")
-                                Spacer(Modifier.weight(1f))
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    StrategyGroupBadge(iconKey = grp.icon, sizeDp = 24)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = grp.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    SubtleInlineTag("${groupPositions.size}")
+                                }
+                                Spacer(Modifier.width(10.dp))
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
                                         text = if (masked) "****" else state.displayMoney(groupVal),
@@ -363,7 +368,7 @@ internal fun AccountsInvestCard(
                                         maxLines = 1,
                                     )
                                 }
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(6.dp))
                                 Icon(
                                     imageVector = Icons.Filled.KeyboardArrowDown,
                                     contentDescription = if (isGroupExpanded) "折叠分组" else "展开分组",

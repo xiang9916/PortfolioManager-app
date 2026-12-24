@@ -2,14 +2,15 @@
 
 package io.portfoliomanager.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,8 +51,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import io.portfoliomanager.android.domain.Category
 import io.portfoliomanager.android.domain.DefaultCatalog
 import io.portfoliomanager.android.domain.ExpressionEvaluator
@@ -255,231 +255,333 @@ fun CalculatorEntrySheet(
         saveEntry()
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    BackHandler(onBack = onDismiss)
+
+    // 直接渲染于 Activity 根容器内，共享真实 edge-to-edge 窗口与系统栏安全区，彻底避免 Dialog 裁切底行键盘
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = theme.pageBg,
+        contentColor = theme.inkPrimary,
     ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = theme.pageBg, contentColor = theme.inkPrimary) {
-            Column(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .imePadding(),
+        ) {
+            // ---- 顶栏：× | 分类选择胶囊 | 删除 + 近期流水 ----
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 14.dp),
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // ---- 顶栏：× | 分类名 | 删除 + 近期流水 ----
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "关闭", tint = theme.inkPrimary)
-                    }
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable(enabled = txType != TxType.TRANSFER) { showCategoryPicker = true },
-                            shape = RoundedCornerShape(50),
-                            color = theme.surface,
-                            border = BorderStroke(1.dp, theme.hairline),
-                            shadowElevation = 0.dp,
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = "关闭", tint = theme.inkPrimary)
+                }
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = txType != TxType.TRANSFER) { showCategoryPicker = true },
+                        shape = RoundedCornerShape(50),
+                        color = theme.surface,
+                        border = BorderStroke(1.dp, theme.hairline),
+                        shadowElevation = 0.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (category != null && txType != TxType.TRANSFER) {
-                                    CategoryIcon(
-                                        iconKey = category.iconKey,
-                                        categoryName = category.name,
-                                        accentColor = accent,
-                                        size = 24.dp,
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                } else {
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = theme.inkPrimary,
-                                    maxLines = 1,
+                            if (category != null && txType != TxType.TRANSFER) {
+                                CategoryIcon(
+                                    iconKey = category.iconKey,
+                                    categoryName = category.name,
+                                    accentColor = accent,
+                                    size = 24.dp,
                                 )
-                                if (txType != TxType.TRANSFER) {
-                                    Spacer(Modifier.width(2.dp))
-                                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "切换分类", tint = theme.textMuted, modifier = Modifier.size(17.dp))
-                                }
+                                Spacer(Modifier.width(7.dp))
+                            } else {
+                                Spacer(Modifier.width(4.dp))
                             }
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (editingExisting != null) {
-                            IconButton(onClick = { confirmDelete = true }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "删除流水", tint = theme.expense)
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.inkPrimary,
+                                maxLines = 1,
+                            )
+                            if (txType != TxType.TRANSFER) {
+                                Spacer(Modifier.width(2.dp))
+                                Icon(
+                                    Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = "切换分类",
+                                    tint = theme.textMuted,
+                                    modifier = Modifier.size(17.dp),
+                                )
                             }
-                        }
-                        CircleIconButton(onClick = { showRecent = true }, size = 36.dp) {
-                            Icon(Icons.Filled.List, contentDescription = "近期流水", tint = theme.primary, modifier = Modifier.size(19.dp))
                         }
                     }
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (editingExisting != null) {
+                        IconButton(onClick = { confirmDelete = true }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "删除流水", tint = theme.expense)
+                        }
+                    }
+                    CircleIconButton(onClick = { showRecent = true }, size = 36.dp) {
+                        Icon(Icons.Filled.List, contentDescription = "近期流水", tint = theme.primary, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
 
-                // ---- 金额表达式显示区 ----
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+            // ---- 金额表达式主舞台：紧凑支出/收入切换 + 等宽大字金额 + 实时计算预览 + 备注胶囊 ----
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (txType != TxType.TRANSFER) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(theme.trackGray)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        listOf(TxType.EXPENSE to "支出", TxType.INCOME to "收入").forEach { (type, label) ->
+                            val selected = txType == type
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        if (txType != type) {
+                                            txType = type
+                                            categoryId = categories.firstOrNull { it.txType == type }?.id
+                                            subcategory = null
+                                        }
+                                    },
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) theme.surface else Color.Transparent,
+                                border = if (selected) BorderStroke(0.5.dp, theme.hairline) else null,
+                            ) {
+                                Text(
+                                    text = label,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        if (type == TxType.EXPENSE) theme.expense else theme.income
+                                    } else {
+                                        theme.textMuted
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.Center,
                 ) {
+                    val isNegativeExpr = expression.startsWith("-")
+                    val bodyExpr = if (isNegativeExpr) expression.removePrefix("-") else expression
                     Text(
-                        text = if (expression.startsWith("-")) {
-                            "-" + currencyPrefix(currency) + expression.removePrefix("-")
-                        } else {
-                            currencyPrefix(currency) + expression.ifEmpty { "0" }
-                        },
-                        fontSize = 44.sp,
+                        text = (if (isNegativeExpr) "-" else "") + currencyPrefix(currency),
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = theme.textMuted,
+                        modifier = Modifier.padding(bottom = 7.dp, end = 2.dp),
+                    )
+                    Text(
+                        text = bodyExpr.ifEmpty { "0" },
+                        fontSize = 46.sp,
+                        lineHeight = 52.sp,
+                        letterSpacing = (-1.0).sp,
                         fontWeight = FontWeight.Bold,
-                        color = theme.inkPrimary,
+                        color = if (expression.isEmpty()) theme.textMuted.copy(alpha = 0.55f) else theme.inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"),
                     )
-                    if (hasOperator && previewValue != null && previewValue.isFinite()) {
-                        Spacer(Modifier.height(4.dp))
+                }
+
+                if (hasOperator && previewValue != null && previewValue.isFinite()) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = theme.barBg,
+                    ) {
                         Text(
                             text = "= ${formatTrimMoney(previewValue, currency)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = theme.textMuted,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    if (note.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Surface(shape = RoundedCornerShape(50), color = theme.barBg) {
-                            Text(
-                                text = "备注：$note",
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = theme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (error != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = error ?: "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = theme.expense,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            color = theme.primary,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
 
-                // ---- 二级子分类胶囊 ----
-                val subcategories = DefaultCatalog.subcategoriesFor(category?.name ?: "")
-                if (subcategories.isNotEmpty() && txType != TxType.TRANSFER) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                if (note.isNotBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showNoteDialog = true },
+                        shape = RoundedCornerShape(50),
+                        color = theme.surface,
+                        border = BorderStroke(1.dp, theme.hairline),
                     ) {
-                        subcategories.forEach { sub ->
-                            QuickChip(
-                                label = sub,
-                                selected = subcategory == sub,
-                                onClick = { subcategory = if (subcategory == sub) null else sub },
-                            )
-                        }
-                    }
-                }
-
-                // ---- 主题奶黄快捷操作条 ----
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = theme.keyBg,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        QuickActionCell(label = "备注", modifier = Modifier.weight(1f)) { showNoteDialog = true }
-                        CreamDivider()
-                        QuickActionCell(
-                            label = account?.name?.let { if (it.length > 4) it.take(4) + "…" else it } ?: "账户",
-                            modifier = Modifier.weight(1f),
-                        ) { showAccountPicker = true }
-                        CreamDivider()
-                        QuickActionCell(
-                            label = if (date == state.todayDate) "今天" else formatMonthDay(date),
-                            modifier = Modifier.weight(1f),
-                        ) { showDatePicker = true }
-                        CreamDivider()
-                        QuickActionCell(
-                            label = "连续记账",
-                            active = continuous,
-                            modifier = Modifier.weight(1f),
-                        ) { continuous = !continuous }
-                    }
-                }
-
-                // ---- 4×4 定制计算器键盘 ----
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CalcKeyRow {
-                        NumberKey("7", Modifier.weight(1f)) { appendKey("7") }
-                        NumberKey("8", Modifier.weight(1f)) { appendKey("8") }
-                        NumberKey("9", Modifier.weight(1f)) { appendKey("9") }
-                        CalcFunctionKey(Modifier.weight(1f), onClick = { appendKey("⌫") }) {
-                            BackspaceGlyph(theme.textMuted, size = 24.dp)
-                        }
-                    }
-                    CalcKeyRow {
-                        NumberKey("4", Modifier.weight(1f)) { appendKey("4") }
-                        NumberKey("5", Modifier.weight(1f)) { appendKey("5") }
-                        NumberKey("6", Modifier.weight(1f)) { appendKey("6") }
-                        DualOperatorKey(left = "+", right = "×", modifier = Modifier.weight(1f), onLeft = { appendKey("+") }, onRight = { appendKey("×") })
-                    }
-                    CalcKeyRow {
-                        NumberKey("1", Modifier.weight(1f)) { appendKey("1") }
-                        NumberKey("2", Modifier.weight(1f)) { appendKey("2") }
-                        NumberKey("3", Modifier.weight(1f)) { appendKey("3") }
-                        DualOperatorKey(left = "-", right = "÷", modifier = Modifier.weight(1f), onLeft = { appendKey("-") }, onRight = { appendKey("÷") })
-                    }
-                    CalcKeyRow {
-                        CalcFunctionKey(
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val codes = DefaultCatalog.currencies.map { it.code }
-                                val index = codes.indexOf(currency.uppercase(Locale.ROOT))
-                                currency = codes[(index + 1).mod(codes.size)]
-                            },
-                        ) {
-                            Text(
-                                text = "${currencyPrefix(currency).trim()} ${currency.uppercase(Locale.ROOT)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = theme.primary,
-                            )
-                        }
-                        NumberKey("0", Modifier.weight(1f)) { appendKey("0") }
-                        NumberKey(".", Modifier.weight(1f)) { appendKey(".") }
-                        CalcEqualsKey(
-                            label = if (hasOperator) "=" else "完成",
-                            modifier = Modifier.weight(1f),
-                            onClick = { submitExpression() },
+                        Text(
+                            text = "备注：$note",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = theme.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+
+                if (error != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = error ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = theme.expense,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            // ---- 底部一体化输入坞：圆角托盘 + 二级分类胶囊 + 快捷属性栏 + 4×4 计算器键盘 + 底部安全区 ----
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = if (theme.isDark) theme.surface else theme.surface,
+                border = BorderStroke(1.dp, theme.hairline),
+                shadowElevation = 0.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // 二级子分类横向快选
+                    val subcategories = DefaultCatalog.subcategoriesFor(category?.name ?: "")
+                    if (subcategories.isNotEmpty() && txType != TxType.TRANSFER) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            subcategories.forEach { sub ->
+                                QuickChip(
+                                    label = sub,
+                                    selected = subcategory == sub,
+                                    onClick = { subcategory = if (subcategory == sub) null else sub },
+                                )
+                            }
+                        }
+                    }
+
+                    // 快捷属性条（备注 / 账户 / 日期 / 连续记账）
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = theme.trackGray.copy(alpha = if (theme.isDark) 0.75f else 0.85f),
+                        border = BorderStroke(0.5.dp, theme.hairline),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            QuickActionCell(
+                                label = if (note.isBlank()) "备注" else "已写备注",
+                                active = note.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                            ) { showNoteDialog = true }
+                            CreamDivider()
+                            QuickActionCell(
+                                label = account?.name?.let { if (it.length > 4) it.take(4) + "…" else it } ?: "账户",
+                                modifier = Modifier.weight(1f),
+                            ) { showAccountPicker = true }
+                            CreamDivider()
+                            QuickActionCell(
+                                label = if (date == state.todayDate) "今天" else formatMonthDay(date),
+                                modifier = Modifier.weight(1f),
+                            ) { showDatePicker = true }
+                            CreamDivider()
+                            QuickActionCell(
+                                label = "连续记账",
+                                active = continuous,
+                                modifier = Modifier.weight(1f),
+                            ) { continuous = !continuous }
+                        }
+                    }
+
+                    // 4×4 定制计算器键盘
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CalcKeyRow {
+                            NumberKey("7", Modifier.weight(1f)) { appendKey("7") }
+                            NumberKey("8", Modifier.weight(1f)) { appendKey("8") }
+                            NumberKey("9", Modifier.weight(1f)) { appendKey("9") }
+                            CalcFunctionKey(Modifier.weight(1f), onClick = { appendKey("⌫") }) {
+                                BackspaceGlyph(theme.primary, size = 22.dp)
+                            }
+                        }
+                        CalcKeyRow {
+                            NumberKey("4", Modifier.weight(1f)) { appendKey("4") }
+                            NumberKey("5", Modifier.weight(1f)) { appendKey("5") }
+                            NumberKey("6", Modifier.weight(1f)) { appendKey("6") }
+                            DualOperatorKey(left = "+", right = "×", modifier = Modifier.weight(1f), onLeft = { appendKey("+") }, onRight = { appendKey("×") })
+                        }
+                        CalcKeyRow {
+                            NumberKey("1", Modifier.weight(1f)) { appendKey("1") }
+                            NumberKey("2", Modifier.weight(1f)) { appendKey("2") }
+                            NumberKey("3", Modifier.weight(1f)) { appendKey("3") }
+                            DualOperatorKey(left = "-", right = "÷", modifier = Modifier.weight(1f), onLeft = { appendKey("-") }, onRight = { appendKey("÷") })
+                        }
+                        CalcKeyRow {
+                            CalcFunctionKey(
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val codes = DefaultCatalog.currencies.map { it.code }
+                                    val index = codes.indexOf(currency.uppercase(Locale.ROOT))
+                                    currency = codes[(index + 1).mod(codes.size)]
+                                },
+                            ) {
+                                Text(
+                                    text = "${currencyPrefix(currency).trim()} ${currency.uppercase(Locale.ROOT)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primary,
+                                )
+                            }
+                            NumberKey("0", Modifier.weight(1f)) { appendKey("0") }
+                            NumberKey(".", Modifier.weight(1f)) { appendKey(".") }
+                            CalcEqualsKey(
+                                label = if (hasOperator) "=" else "完成",
+                                modifier = Modifier.weight(1f),
+                                onClick = { submitExpression() },
+                            )
+                        }
                     }
                 }
             }
@@ -728,13 +830,26 @@ private fun QuickActionCell(
     onClick: () -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
-    Box(
-        modifier = modifier.fillMaxSize().clickable(onClick = onClick).padding(horizontal = 2.dp),
-        contentAlignment = Alignment.Center,
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (active) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(theme.primary),
+            )
+            Spacer(Modifier.width(4.dp))
+        }
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             color = if (active) theme.primary else theme.textSecondary,
             maxLines = 1,
@@ -747,7 +862,7 @@ private fun QuickActionCell(
 @Composable
 private fun CalcKeyRow(content: @Composable () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().height(54.dp),
+        modifier = Modifier.fillMaxWidth().height(52.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) { content() }
 }
@@ -758,9 +873,9 @@ private fun NumberKey(label: String, modifier: Modifier = Modifier, onClick: () 
     Surface(
         modifier = modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
-        color = theme.surface,
+        color = if (theme.isDark) theme.surfaceElevated else theme.pageBg,
         contentColor = theme.inkPrimary,
-        border = BorderStroke(1.dp, theme.hairline.copy(alpha = 0.85f)),
+        border = BorderStroke(0.75.dp, theme.hairline),
         shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -775,9 +890,9 @@ private fun CalcFunctionKey(modifier: Modifier = Modifier, onClick: () -> Unit, 
     Surface(
         modifier = modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
-        color = theme.keyBg,
+        color = theme.barBg,
         contentColor = theme.primary,
-        border = BorderStroke(1.dp, theme.hairline.copy(alpha = 0.65f)),
+        border = BorderStroke(0.75.dp, theme.primary.copy(alpha = 0.14f)),
         shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) { content() }
@@ -796,9 +911,9 @@ private fun DualOperatorKey(
     Surface(
         modifier = modifier.fillMaxSize(),
         shape = RoundedCornerShape(14.dp),
-        color = theme.keyBg,
+        color = theme.barBg,
         contentColor = theme.primary,
-        border = BorderStroke(1.dp, theme.hairline.copy(alpha = 0.65f)),
+        border = BorderStroke(0.75.dp, theme.primary.copy(alpha = 0.14f)),
         shadowElevation = 0.dp,
     ) {
         Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
@@ -808,7 +923,7 @@ private fun DualOperatorKey(
             ) {
                 Text(left, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = theme.primary)
             }
-            Box(modifier = Modifier.width(1.dp).height(20.dp).background(theme.primary.copy(alpha = 0.18f)))
+            Box(modifier = Modifier.width(1.dp).height(20.dp).background(theme.primary.copy(alpha = 0.20f)))
             Box(
                 modifier = Modifier.weight(1f).fillMaxSize().clickable(onClick = onRight),
                 contentAlignment = Alignment.Center,
@@ -825,15 +940,15 @@ private fun CalcEqualsKey(label: String, modifier: Modifier = Modifier, onClick:
     Surface(
         modifier = modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
-        color = theme.accent,
-        contentColor = theme.accentInk,
+        color = theme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text = label,
                 fontSize = if (label == "完成") 17.sp else 24.sp,
                 fontWeight = FontWeight.Bold,
-                color = theme.accentInk,
+                color = MaterialTheme.colorScheme.onPrimary,
             )
         }
     }

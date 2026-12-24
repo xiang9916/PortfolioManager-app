@@ -24,8 +24,8 @@ object LedgerDimens {
     val CardRadius: Dp = 18.dp
     val HeroCardRadius: Dp = 20.dp
     val DialogRadius: Dp = 24.dp
-    val FloatingBarRadius: Dp = 30.dp
-    val FloatingBarHeight: Dp = 60.dp
+    val FloatingBarRadius: Dp = 31.dp
+    val FloatingBarHeight: Dp = 62.dp
     val FloatingBarHorizontalMargin: Dp = 16.dp
     val FloatingBarBottomMargin: Dp = 10.dp
     val DividerThickness: Dp = 0.5.dp
@@ -34,8 +34,8 @@ object LedgerDimens {
     val MinTouchTarget: Dp = 40.dp
     val TransferFabSize: Dp = 52.dp
     val TransferFabBottomOffset: Dp = 84.dp
-    val ScrollBottomClearance: Dp = 104.dp
-    val AccountsScrollBottomClearance: Dp = 156.dp
+    val ScrollBottomClearance: Dp = 108.dp
+    val AccountsScrollBottomClearance: Dp = 116.dp
 }
 
 /** 密度感知间距与圆角 Token：替代全局 Density 强制缩放，保证所有触控热区 ≥40dp。 */
@@ -142,14 +142,14 @@ private fun paletteFor(preset: LedgerThemePreset): PresetPalette = when (preset)
         accent = Color(0xFFFEDB5A),
         primaryLight = Color(0xFF4C4E9C),
         primaryDark = Color(0xFF9A9DF0),
-        barBgLight = Color(0xFFE8E9FF),
+        barBgLight = Color(0xFFECEEFF),
         barBgDark = Color(0xFF23264D),
-        keyBgLight = Color(0xFFFFF8DD),
+        keyBgLight = Color(0xFFFFF8DF),
         keyBgDark = Color(0xFF3A3320),
         heroStopsLight = listOf(Color(0xFFFEF4DD), Color(0xFFFEEFC3), Color(0xFFFCEAB6)),
         heroStopsDark = listOf(Color(0xFF2C2923), Color(0xFF3E392E), Color(0xFF353027)),
-        netWorthHeroStopsLight = listOf(Color(0xFF5D5BB0), Color(0xFF504EA0), Color(0xFF454391)),
-        netWorthHeroStopsDark = listOf(Color(0xFF47458B), Color(0xFF3A3875), Color(0xFF2E2D60)),
+        netWorthHeroStopsLight = listOf(Color(0xFF42448C), Color(0xFF333573), Color(0xFF26285B)),
+        netWorthHeroStopsDark = listOf(Color(0xFF33356E), Color(0xFF262857), Color(0xFF1B1D42)),
     )
     LedgerThemePreset.SAKURA_TEAL -> PresetPalette(
         accent = Color(0xFFF8B7B4),
@@ -248,18 +248,18 @@ fun ledgerThemeTokens(preset: LedgerThemePreset, darkTheme: Boolean): LedgerThem
             heroBadgeBg = Color.White.copy(alpha = 0.16f),
             pageBg = Color(0xFF121320),
             surface = Color(0xFF1B1D2E),
-            surfaceElevated = Color(0xFF23263B),
+            surfaceElevated = Color(0xFF22253A),
             inkPrimary = Color(0xFFECEEF8),
             textSecondary = Color(0xFFB4B8C9),
-            textMuted = Color(0xFF8B90A8),
-            hairline = Color(0xFF2D3048),
-            insetDivider = Color(0xFF2A2E46),
-            subtleTagBg = Color(0xFF262940),
-            trackGray = Color(0xFF272A40),
-            glassBarBg = Color(0xFF1E2134).copy(alpha = 0.88f),
-            glassBarBorder = Color.White.copy(alpha = 0.11f),
-            glassActivePillBg = Color.White.copy(alpha = 0.13f),
-            glassTabIconInactive = Color(0xFF666C8A),
+            textMuted = Color(0xFF888DA6),
+            hairline = Color(0xFF282C42),
+            insetDivider = Color(0xFF25293E),
+            subtleTagBg = Color(0xFF24283D),
+            trackGray = Color(0xFF23273B),
+            glassBarBg = Color(0xFF181B2A).copy(alpha = 0.95f),
+            glassBarBorder = Color.White.copy(alpha = 0.10f),
+            glassActivePillBg = palette.primaryDark.copy(alpha = 0.16f),
+            glassTabIconInactive = Color(0xFF6A708F),
             securityCardBg = Color(0xFF142D24),
             securityCardAccent = Color(0xFF5BE0AC),
             securityTileBg = Color(0xFF1C3A2F),
@@ -282,20 +282,20 @@ fun ledgerThemeTokens(preset: LedgerThemePreset, darkTheme: Boolean): LedgerThem
             heroOnSurface = Color.White,
             heroOnSurfaceMuted = Color.White.copy(alpha = 0.80f),
             heroBadgeBg = Color.White.copy(alpha = 0.17f),
-            pageBg = Color(0xFFF6F7FA),
+            pageBg = Color(0xFFF5F6FA),
             surface = Color(0xFFFFFFFF),
             surfaceElevated = Color(0xFFFFFFFF),
-            inkPrimary = Color(0xFF23263A),
-            textSecondary = Color(0xFF6B7086),
-            textMuted = Color(0xFF8E93A8),
-            hairline = Color(0xFFEDEFF5),
-            insetDivider = Color(0xFFF0F2F7),
-            subtleTagBg = Color(0xFFF2F4F8),
-            trackGray = Color(0xFFF1F3F8),
-            glassBarBg = Color(0xFFFFFFFF).copy(alpha = 0.86f),
-            glassBarBorder = Color(0xFFE4E7F1).copy(alpha = 0.92f),
-            glassActivePillBg = Color(0xFFEBECEF).copy(alpha = 0.88f),
-            glassTabIconInactive = Color(0xFFD2D5E0),
+            inkPrimary = Color(0xFF1E2134),
+            textSecondary = Color(0xFF63687F),
+            textMuted = Color(0xFF8B90A6),
+            hairline = Color(0xFFE9ECF4),
+            insetDivider = Color(0xFFEEF1F7),
+            subtleTagBg = Color(0xFFF1F3F9),
+            trackGray = Color(0xFFF0F2F8),
+            glassBarBg = Color(0xFFFFFFFF).copy(alpha = 0.96f),
+            glassBarBorder = Color(0xFFE2E6F2),
+            glassActivePillBg = palette.barBgLight.copy(alpha = 0.85f),
+            glassTabIconInactive = Color(0xFFB5BACB),
             securityCardBg = Color(0xFFEAF9F2),
             securityCardAccent = Color(0xFF138A5E),
             securityTileBg = Color.White.copy(alpha = 0.82f),

@@ -58,19 +58,21 @@ import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
 
-/** 展示币种切换弹窗（主页「日常账本 ▾」、账户「所有 ▾」、设置页共用）。 */
+/** 展示币种切换弹窗（主页、账户、明细共用；可选直达汇率管理）。 */
 @Composable
 fun CurrencyPickerDialog(
     state: MainUiState,
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit,
+    onManageFxRates: (() -> Unit)? = null,
 ) {
     val theme = LocalLedgerTheme.current
     AppDialog(
         title = "切换展示币种",
         subtitle = "净资产、统计与图表按所选币种展示；所有换算使用本地汇率。",
         onDismiss = onDismiss,
-        onConfirm = null,
+        confirmText = if (onManageFxRates != null) "管理汇率" else "保存",
+        onConfirm = onManageFxRates,
         dismissText = "关闭",
         maxHeight = 560.dp,
     ) {

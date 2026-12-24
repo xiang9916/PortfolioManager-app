@@ -701,7 +701,7 @@ private fun SettingsActionChip(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = if (primary) Color.White else theme.primary,
+            color = if (primary) MaterialTheme.colorScheme.onPrimary else theme.primary,
             maxLines = 1,
         )
     }
