@@ -146,4 +146,156 @@ final class StrategyGroupTests: XCTestCase {
         XCTAssertFalse(empty.isDefault)
         XCTAssertEqual(empty.count, 0)
     }
+
+    // MARK: 拖放跨策略分组移动（moveAssetToStrategyGroup）
+
+    private func seedThreeAssets(_ db: Database) throws {
+        try db.upsertStrategyGroup(StrategyGroup(id: "growth", name: "成长策略"))
+        try db.upsertStrategyGroup(StrategyGroup(id: "empty", name: "空分组"))
+        try db.upsertAssets([
+            Asset(key: "MOCK_A", name: "虚构标的 A", pool: .domestic, currency: "CNY",
+                  sortOrder: 0, strategyGroupId: "default"),
+            Asset(key: "MOCK_B", name: "虚构标的 B", pool: .domestic, currency: "CNY",
+                  sortOrder: 1, strategyGroupId: "default"),
+            Asset(key: "MOCK_C", name: "虚构标的 C", pool: .domestic, currency: "CNY",
+                  sortOrder: 2, strategyGroupId: "default"),
+        ])
+        try db.upsertHoldings([
+            Holding(assetKey: "MOCK_A", quantity: 10, costBasis: 100, currency: "CNY", asOfDate: "2027-01-01"),
+            Holding(assetKey: "MOCK_B", quantity: 20, costBasis: 200, currency: "CNY", asOfDate: "2027-01-01"),
+            Holding(assetKey: "MOCK_C", quantity: 30, costBasis: 300, currency: "CNY", asOfDate: "2027-01-01"),
+        ])
+        try db.upsertQuotes([
+            Quote(symbol: "MOCK_A", price: 10, currency: "CNY", date: "2027-01-01", source: "fixture"),
+            Quote(symbol: "MOCK_B", price: 8, currency: "CNY", date: "2027-01-01", source: "fixture"),
+            Quote(symbol: "MOCK_C", price: 6, currency: "CNY", date: "2027-01-01", source: "fixture"),
+        ])
+    }
+
+    func testMoveAssetToStrategyGroupUpdatesGroupAndGlobalSortOrder() throws {
+        let db = try makeDB()
+        let repo = Repository(db: db)
+        try seedThreeAssets(db)
+
+        try repo.moveAssetToStrategyGroup(
+            assetKey: "MOCK_A", targetGroupId: "growth",
+            orderedKeys: ["MOCK_B", "MOCK_A", "MOCK_C"])
+
+        let assets = try db.fetchAssets()
+        XCTAssertEqual(assets.map(\.key), ["MOCK_B", "MOCK_A", "MOCK_C"])
+        let a = try XCTUnwrap(assets.first { $0.key == "MOCK_A" })
+        let b = try XCTUnwrap(assets.first { $0.key == "MOCK_B" })
+        let c = try XCTUnwrap(assets.first { $0.key == "MOCK_C" })
+        XCTAssertEqual(a.strategyGroupId, "growth")
+        XCTAssertEqual(a.sortOrder ?? -1, 1, accuracy: 1e-9)
+        XCTAssertEqual(b.strategyGroupId, "default")
+        XCTAssertEqual(b.sortOrder ?? -1, 0, accuracy: 1e-9)
+        XCTAssertEqual(c.strategyGroupId, "default")
+        XCTAssertEqual(c.sortOrder ?? -1, 2, accuracy: 1e-9)
+    }
+
+    func testMoveAssetIntoEmptyCustomStrategyGroup() throws {
+        let db = try makeDB()
+        let repo = Repository(db: db)
+        try seedThreeAssets(db)
+
+        try repo.moveAssetToStrategyGroup(
+            assetKey: "MOCK_A", targetGroupId: "empty",
+            orderedKeys: ["MOCK_B", "MOCK_C", "MOCK_A"])
+
+        let summaries = try repo.fetchStrategyGroupSummaries()
+        let empty = try XCTUnwrap(summaries.first { $0.id == "empty" })
+        XCTAssertEqual(empty.assets.map(\.assetKey), ["MOCK_A"])
+        XCTAssertEqual(empty.assetCount, 1)
+    }
+
+    func testMoveAssetFromCustomGroupBackToDefault() throws {
+        let db = try makeDB()
+        let repo = Repository(db: db)
+        try seedThreeAssets(db)
+        try db.assignAssetsToStrategyGroup(assetKeys: ["MOCK_A"], groupId: "growth")
+
+        try repo.moveAssetToStrategyGroup(
+            assetKey: "MOCK_A", targetGroupId: StrategyGroup.defaultId,
+            orderedKeys: ["MOCK_B", "MOCK_C", "MOCK_A"])
+
+        let a = try XCTUnwrap(try db.fetchAssets().first { $0.key == "MOCK_A" })
+        XCTAssertEqual(a.strategyGroupId, StrategyGroup.defaultId)
+        XCTAssertEqual(a.sortOrder ?? -1, 2, accuracy: 1e-9)
+    }
+
+    func testSameGroupReorderKeepsStrategyGroupId() throws {
+        let db = try makeDB()
+        let repo = Repository(db: db)
+        try seedThreeAssets(db)
+        try db.assignAssetsToStrategyGroup(assetKeys: ["MOCK_A", "MOCK_B"], groupId: "growth")
+
+        try repo.moveAssetToStrategyGroup(
+            assetKey: "MOCK_A", targetGroupId: "growth",
+            orderedKeys: ["MOCK_B", "MOCK_A", "MOCK_C"])
+
+        let assets = try db.fetchAssets()
+        XCTAssertEqual(assets.map(\.key), ["MOCK_B", "MOCK_A", "MOCK_C"])
+        for key in ["MOCK_A", "MOCK_B"] {
+            let asset = try XCTUnwrap(assets.first { $0.key == key })
+            XCTAssertEqual(asset.strategyGroupId, "growth")
+        }
+        let c = try XCTUnwrap(assets.first { $0.key == "MOCK_C" })
+        XCTAssertEqual(c.strategyGroupId, "default")
+    }
+
+    func testMoveAssetToUnknownGroupThrowsAndRollsBackAtomically() throws {
+        let db = try makeDB()
+        let repo = Repository(db: db)
+        try seedThreeAssets(db)
+        try db.assignAssetsToStrategyGroup(assetKeys: ["MOCK_A"], groupId: "growth")
+
+        let before = try db.fetchAssets()
+        XCTAssertThrowsError(try repo.moveAssetToStrategyGroup(
+            assetKey: "MOCK_A", targetGroupId: "missing-group",
+            orderedKeys: ["MOCK_C", "MOCK_B", "MOCK_A"]))
+
+        let after = try db.fetchAssets()
+        XCTAssertEqual(after.map(\.key), before.map(\.key))
+        for (old, new) in zip(before, after) {
+            XCTAssertEqual(new.strategyGroupId, old.strategyGroupId)
+            XCTAssertEqual(new.sortOrder, old.sortOrder)
+        }
+        let a = try XCTUnwrap(after.first { $0.key == "MOCK_A" })
+        XCTAssertEqual(a.strategyGroupId, "growth")
+    }
+
+    func testMoveAssetToStrategyGroupLeavesDailyNavSnapshotsUnchanged() throws {
+        let db = try makeDB()
+        let repo = Repository(db: db)
+        try seedThreeAssets(db)
+        let snapshot = DailyNavSnapshot(
+            date: "2027-01-01",
+            investMarketValue: 1000,
+            investCost: 800,
+            investUnrealizedGain: 200,
+            domesticValue: 600,
+            overseasValue: 400,
+            strategies: [
+                DailyStrategySnapshot(groupId: StrategyGroup.defaultId, groupName: "默认分组",
+                                      marketValue: 1000, cost: 800)
+            ],
+            holdingsBaseline: [
+                DailyHoldingBaseline(assetKey: "MOCK_A", quantity: 10, costBasis: 100,
+                                     currency: "CNY", pool: "domestic",
+                                     strategyGroupId: StrategyGroup.defaultId,
+                                     strategyGroupName: "默认分组")
+            ])
+        try db.upsertDailyNavSnapshot(snapshot)
+        let before = try db.fetchDailyNavSnapshots()
+        XCTAssertEqual(before, [snapshot])
+
+        try repo.moveAssetToStrategyGroup(
+            assetKey: "MOCK_A", targetGroupId: "growth",
+            orderedKeys: ["MOCK_B", "MOCK_A", "MOCK_C"])
+
+        let after = try db.fetchDailyNavSnapshots()
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(after, [snapshot])
+    }
 }

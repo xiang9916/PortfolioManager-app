@@ -62,6 +62,36 @@ enum class TxType {
     EXPENSE, INCOME, TRANSFER
 }
 
+/** 独立币种账本：仅收纳本账本的收支流水，拥有独立的分类体系。 */
+@Immutable
+data class LedgerBook(
+    val id: Long,
+    val uuid: String,
+    val name: String,
+    val currency: String,
+    val sortOrder: Int = 0,
+    val updatedAt: Long = 0L,
+    val deletedAt: Long? = null,
+) {
+    companion object {
+        const val DEFAULT_UUID = "book-default-cny"
+        const val DEFAULT_NAME = "日常账本"
+        const val DEFAULT_CURRENCY = "CNY"
+    }
+}
+
+/** 二级分类；隶属于某一个一级收支分类。 */
+@Immutable
+data class Subcategory(
+    val id: Long,
+    val uuid: String,
+    val categoryId: Long,
+    val name: String,
+    val sortOrder: Int = 0,
+    val updatedAt: Long = 0L,
+    val deletedAt: Long? = null,
+)
+
 /** 收支分类；预设分类与用户分类共用同一结构。 */
 @Immutable
 data class Category(
@@ -77,6 +107,8 @@ data class Category(
     val deletedAt: Long? = null,
     /** 分类卡片柔和马卡龙底色。 */
     val cardBgHex: String = "#FFF9EB",
+    /** 所属账本 id。 */
+    val bookId: Long = 1L,
 )
 
 /** 一笔账本交易；转账由 accountId -> toAccountId 表达，可带跨币种到账金额。 */
@@ -101,6 +133,10 @@ data class LedgerTransaction(
     val deletedAt: Long? = null,
     /** 二级子分类（如早餐/午餐/晚餐），选填。 */
     val subcategory: String? = null,
+    /** 所属账本 id；转帐不归属任何账本（null，仓库层强制）。非转账默认归入默认账本 id=1。 */
+    val bookId: Long? = if (txType == TxType.TRANSFER) null else 1L,
+    /** 异币种资金账户实扣/实入原币金额；为 null 时按汇率自动折算。 */
+    val accountAmount: Double? = null,
 )
 
 /** 列表信息密度预设（id 持久化到 sync_meta.ui_density）。 */
@@ -123,9 +159,10 @@ data class SyncMeta(
     val schemaVersion: Int = LEDGER_SCHEMA_VERSION,
     val themeId: String = "classic_yellow",
     val uiDensity: String = UiDensity.COMPACT.id,
+    val activeBookId: Long? = null,
 )
 
 /** 主页周期切换：今天 / 本月 / 今年。 */
 enum class HomePeriod { DAY, MONTH, YEAR }
 
-const val LEDGER_SCHEMA_VERSION: Int = 1
+const val LEDGER_SCHEMA_VERSION: Int = 2

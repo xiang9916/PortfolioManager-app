@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,7 @@ import io.portfoliomanager.android.domain.ExpressionEvaluator
 import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.domain.ValuationEngine
 import io.portfoliomanager.android.ui.theme.LocalLedgerTheme
 import io.portfoliomanager.android.ui.theme.parseHexColor
 import java.time.LocalDate
@@ -81,13 +83,24 @@ fun CalculatorEntrySheet(
     onDismiss: () -> Unit,
     onSave: (LedgerTransaction, (Boolean) -> Unit) -> Unit,
     onDelete: (LedgerTransaction) -> Unit,
+    onSaveSubcategory: (Long, String, Long?) -> Unit = { _, _, _ -> },
+    onOpenTransfer: () -> Unit = {},
 ) {
     val theme = LocalLedgerTheme.current
-    val accounts = remember(state.snapshot.accounts, state.snapshot.transactions.size) {
-        state.snapshot.accounts.filter { it.deletedAt == null }
+    val bookCurrency = state.activeBook.currency.uppercase(Locale.ROOT)
+    val accounts = remember(state.snapshot.accounts, bookCurrency) {
+        state.snapshot.accounts
+            .filter { it.deletedAt == null }
+            .sortedWith(
+                compareBy(
+                    { it.currency.uppercase(Locale.ROOT) != bookCurrency },
+                    { it.sortOrder },
+                    { it.id },
+                ),
+            )
     }
-    val categories = remember(state.snapshot.categories, state.snapshot.transactions.size) {
-        state.snapshot.categories.filter { it.deletedAt == null }.sortedBy { it.sortOrder }
+    val categories = remember(state.activeBookCategories, bookCurrency) {
+        state.activeBookCategories.sortedWith(compareBy({ it.sortOrder }, { it.id }))
     }
     var editingExisting by remember(request) { mutableStateOf(request.existing) }
     var txType by remember(request) { mutableStateOf(request.existing?.txType ?: request.presetType) }
@@ -100,12 +113,9 @@ fun CalculatorEntrySheet(
     var accountId by remember(request) {
         mutableStateOf(request.existing?.accountId ?: accounts.firstOrNull()?.id)
     }
-    var currency by remember(request) {
-        mutableStateOf(
-            request.existing?.currency?.uppercase(Locale.ROOT)
-                ?: accounts.firstOrNull { it.id == (request.existing?.accountId ?: accounts.firstOrNull()?.id) }?.currency
-                ?: "CNY",
-        )
+    var currency by remember(request) { mutableStateOf(bookCurrency) }
+    var accountAmountText by remember(request) {
+        mutableStateOf(request.existing?.accountAmount?.let(::plainNumber) ?: "")
     }
     var expression by remember(request) { mutableStateOf(request.existing?.amount?.let(::plainNumber) ?: "") }
     var subcategory by remember(request) { mutableStateOf(request.existing?.subcategory) }
@@ -122,9 +132,10 @@ fun CalculatorEntrySheet(
     var showCategoryPicker by remember { mutableStateOf(false) }
     var showRecent by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showAddSubcategory by remember { mutableStateOf(false) }
 
     val account = accounts.firstOrNull { it.id == accountId }
-    val category = categoryId?.let { id -> categories.firstOrNull { it.id == id } }
+    val category = categoryId?.let { id -> categories.firstOrNull { it.id == id } ?: state.allCategoriesById[id] }
     val accent = parseColorOrDefault(category?.colorHex, theme.primary)
     // A leading minus on an existing negative amount is a sign, not a binary operator.
     val hasOperator = ExpressionEvaluator.hasOperator(expression.removePrefix("-"))
@@ -169,7 +180,8 @@ fun CalculatorEntrySheet(
         txType = tx.txType
         categoryId = tx.categoryId
         accountId = tx.accountId
-        currency = tx.currency.uppercase(Locale.ROOT)
+        currency = bookCurrency
+        accountAmountText = tx.accountAmount?.let(::plainNumber) ?: ""
         expression = plainNumber(tx.amount)
         subcategory = tx.subcategory
         note = tx.note
@@ -198,6 +210,17 @@ fun CalculatorEntrySheet(
             return
         }
         val isTransfer = txType == TxType.TRANSFER
+        val accountAmountValue: Double?
+        if (!isTransfer && selectedAccount.currency.uppercase(Locale.ROOT) != bookCurrency && accountAmountText.isNotBlank()) {
+            val parsedAccountAmount = parseAmount(accountAmountText)
+            if (parsedAccountAmount == null || parsedAccountAmount <= 0.0) {
+                error = "账户实扣/实入金额必须大于 0"
+                return
+            }
+            accountAmountValue = parsedAccountAmount
+        } else {
+            accountAmountValue = null
+        }
         val base = editingExisting
         val nowMillis = System.currentTimeMillis()
         val tx = LedgerTransaction(
@@ -208,7 +231,7 @@ fun CalculatorEntrySheet(
             toAccountId = if (isTransfer) base?.toAccountId else null,
             categoryId = if (isTransfer) null else categoryId,
             amount = amount,
-            currency = currency.trim().uppercase(Locale.ROOT),
+            currency = if (isTransfer) bookCurrency else bookCurrency,
             toAmount = if (isTransfer) base?.toAmount else null,
             toCurrency = if (isTransfer) base?.toCurrency else null,
             date = cleanDate,
@@ -219,6 +242,8 @@ fun CalculatorEntrySheet(
             updatedAt = nowMillis,
             deletedAt = null,
             subcategory = if (isTransfer) null else subcategory?.trim()?.ifEmpty { null },
+            bookId = if (isTransfer) null else state.activeBook.id,
+            accountAmount = accountAmountValue,
         )
         error = null
         saving = true
@@ -346,46 +371,67 @@ fun CalculatorEntrySheet(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                if (txType != TxType.TRANSFER) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(theme.trackGray)
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        listOf(TxType.EXPENSE to "支出", TxType.INCOME to "收入").forEach { (type, label) ->
-                            val selected = txType == type
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable {
-                                        if (txType != type) {
-                                            txType = type
-                                            categoryId = categories.firstOrNull { it.txType == type }?.id
-                                            subcategory = null
-                                        }
-                                    },
-                                shape = RoundedCornerShape(50),
-                                color = if (selected) theme.surface else Color.Transparent,
-                                border = if (selected) BorderStroke(0.5.dp, theme.hairline) else null,
-                            ) {
-                                Text(
-                                    text = label,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) {
-                                        if (type == TxType.EXPENSE) theme.expense else theme.income
-                                    } else {
-                                        theme.textMuted
-                                    },
-                                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (txType != TxType.TRANSFER) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(theme.trackGray)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            listOf(TxType.EXPENSE to "支出", TxType.INCOME to "收入").forEach { (type, label) ->
+                                val selected = txType == type
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable {
+                                            if (txType != type) {
+                                                txType = type
+                                                categoryId = categories.firstOrNull { it.txType == type }?.id
+                                                subcategory = null
+                                            }
+                                        },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) theme.surface else Color.Transparent,
+                                    border = if (selected) BorderStroke(0.5.dp, theme.hairline) else null,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            if (type == TxType.EXPENSE) theme.expense else theme.income
+                                        } else {
+                                            theme.textMuted
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onOpenTransfer),
+                        shape = RoundedCornerShape(50),
+                        color = theme.barBg,
+                        border = BorderStroke(0.75.dp, theme.primary.copy(alpha = 0.25f)),
+                    ) {
+                        Text(
+                            text = "转账",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.primary,
+                        )
+                    }
                 }
+                Spacer(Modifier.height(16.dp))
 
                 Row(
                     verticalAlignment = Alignment.Bottom,
@@ -451,6 +497,69 @@ fun CalculatorEntrySheet(
                     }
                 }
 
+                if (txType != TxType.TRANSFER && account != null &&
+                    account.currency.uppercase(Locale.ROOT) != bookCurrency
+                ) {
+                    val bookAmount = if (hasOperator) previewValue else parseAmount(expression)
+                    val autoConverted = if (bookAmount != null && bookAmount.isFinite()) {
+                        ValuationEngine.convert(bookAmount, bookCurrency, account.currency.uppercase(Locale.ROOT), state.fxRates)
+                    } else {
+                        null
+                    }
+                    val actionWord = if (txType == TxType.EXPENSE) "实扣" else "实入"
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = theme.barBg,
+                        border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.24f)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "账户${actionWord}金额（${account.currency.uppercase(Locale.ROOT)}）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (accountAmountText.isNotBlank()) {
+                                    Text(
+                                        text = "恢复自动折算",
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable { accountAmountText = "" }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = theme.primary,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (accountAmountText.isBlank()) {
+                                    val hint = autoConverted?.amount?.let { formatTrimMoney(it, account.currency) } ?: "--"
+                                    "默认按当前汇率自动折算：≈ $hint"
+                                } else {
+                                    "已手动设置账户${actionWord} ${formatTrimMoney(parseAmount(accountAmountText) ?: 0.0, account.currency)}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = theme.textMuted,
+                            )
+                            LedgerTextField(
+                                value = accountAmountText,
+                                onValueChange = { accountAmountText = sanitizeDecimalInput(it); error = null },
+                                label = "手动输入账户${actionWord}金额（${account.currency.uppercase(Locale.ROOT)}）",
+                                placeholder = autoConverted?.amount?.let(::plainNumber) ?: "按汇率自动折算",
+                                keyboardType = KeyboardType.Decimal,
+                            )
+                        }
+                    }
+                }
+
                 if (error != null) {
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -477,20 +586,44 @@ fun CalculatorEntrySheet(
                         .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // 二级子分类横向快选
-                    val subcategories = DefaultCatalog.subcategoriesFor(category?.name ?: "")
-                    if (subcategories.isNotEmpty() && txType != TxType.TRANSFER) {
+                    // 二级子分类横向快选（当前账本自定义二级分类 + 末尾实时新增）
+                    if (category != null && txType != TxType.TRANSFER) {
+                        val activeSubs = state.subcategoriesByCategoryId[category.id].orEmpty().map { it.name }
+                        val shownSubs = if (
+                            !subcategory.isNullOrBlank() && subcategory !in activeSubs
+                        ) {
+                            activeSubs + subcategory!!
+                        } else {
+                            activeSubs
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            subcategories.forEach { sub ->
+                            shownSubs.forEach { sub ->
                                 QuickChip(
                                     label = sub,
                                     selected = subcategory == sub,
                                     onClick = { subcategory = if (subcategory == sub) null else sub },
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { showAddSubcategory = true },
+                                shape = RoundedCornerShape(50),
+                                color = theme.surface,
+                                border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.35f)),
+                            ) {
+                                Text(
+                                    text = "+",
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primary,
                                 )
                             }
                         }
@@ -561,11 +694,7 @@ fun CalculatorEntrySheet(
                         CalcKeyRow {
                             CalcFunctionKey(
                                 modifier = Modifier.weight(1f),
-                                onClick = {
-                                    val codes = DefaultCatalog.currencies.map { it.code }
-                                    val index = codes.indexOf(currency.uppercase(Locale.ROOT))
-                                    currency = codes[(index + 1).mod(codes.size)]
-                                },
+                                onClick = {},
                             ) {
                                 Text(
                                     text = "${currencyPrefix(currency).trim()} ${currency.uppercase(Locale.ROOT)}",
@@ -629,8 +758,9 @@ fun CalculatorEntrySheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .clickable {
+                            if (accountId != item.id) accountAmountText = ""
                             accountId = item.id
-                            currency = item.currency.uppercase(Locale.ROOT)
+                            currency = bookCurrency
                             showAccountPicker = false
                         },
                     shape = RoundedCornerShape(14.dp),
@@ -736,9 +866,9 @@ fun CalculatorEntrySheet(
 
     // ---- 该分类近期流水 ----
     if (showRecent) {
-        val recent = remember(categoryId, state.snapshot.transactions, state.selectedYearMonth) {
-            state.snapshot.transactions
-                .filter { it.deletedAt == null && (categoryId == null || it.categoryId == categoryId) }
+        val recent = remember(categoryId, state.activeBookTransactions, state.selectedYearMonth) {
+            state.activeBookTransactions
+                .filter { categoryId == null || it.categoryId == categoryId }
                 .sortedWith(compareByDescending<LedgerTransaction> { it.date }.thenByDescending { it.timestampMillis })
                 .take(30)
         }
@@ -794,6 +924,32 @@ fun CalculatorEntrySheet(
                     )
                 }
             }
+        }
+    }
+
+    if (showAddSubcategory && category != null) {
+        var draft by remember { mutableStateOf("") }
+        AppDialog(
+            title = "新增二级分类",
+            subtitle = "添加到「${category.name}」，仅作用于当前账本。",
+            onDismiss = { showAddSubcategory = false },
+            confirmText = "添加并选中",
+            confirmEnabled = draft.isNotBlank(),
+            onConfirm = {
+                val trimmed = draft.trim()
+                if (trimmed.isNotEmpty()) {
+                    onSaveSubcategory(category.id, trimmed, null)
+                    subcategory = trimmed
+                }
+                showAddSubcategory = false
+            },
+        ) {
+            LedgerTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                label = "二级分类名称",
+                placeholder = "例如：早餐",
+            )
         }
     }
 

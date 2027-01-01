@@ -26,7 +26,7 @@ resolve_android_home() {
     return 0
   fi
   local candidate
-  for candidate in "${REPO_ROOT}/../android-sdk" "${ANDROID_ROOT}/../android-sdk"; do
+  for candidate in "${REPO_ROOT}/../android-sdk" "${ANDROID_ROOT}/../android-sdk" "${HOME}/Library/Android/sdk" "/opt/homebrew/share/android-commandlinetools"; do
     if [[ -d "${candidate}/platforms" ]]; then
       (cd "${candidate}" && pwd)
       return 0

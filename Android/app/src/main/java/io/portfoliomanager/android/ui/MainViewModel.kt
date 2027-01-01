@@ -36,6 +36,7 @@ import io.portfoliomanager.android.domain.FIRST_DAILY_NAV_SNAPSHOT_DATE
 import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.HomePeriod
+import io.portfoliomanager.android.domain.LedgerBook
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.MonthlySummary
 import io.portfoliomanager.android.domain.NetWorthSummary
@@ -43,6 +44,7 @@ import io.portfoliomanager.android.domain.PricePoint
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.SecuritiesValuation
 import io.portfoliomanager.android.domain.StrategyGroup
+import io.portfoliomanager.android.domain.Subcategory
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.domain.UiDensity
@@ -84,6 +86,12 @@ data class SnapshotDerivedIndex(
     val allActiveAccounts: List<Account>,
     val activeCategories: List<Category>,
     val activeTransactions: List<LedgerTransaction>,
+    val activeBook: LedgerBook,
+    val activeBookCategories: List<Category>,
+    val allCategoriesById: Map<Long, Category>,
+    val subcategoriesByCategoryId: Map<Long, List<Subcategory>>,
+    val activeBookTransactions: List<LedgerTransaction>,
+    val globalTransfers: List<LedgerTransaction>,
     val accountsById: Map<Long, Account>,
     val categoriesById: Map<Long, Category>,
     val assetsByKey: Map<String, Asset>,
@@ -109,7 +117,10 @@ data class SnapshotDerivedIndex(
             sourceSnapshot.assets === snapshot.assets &&
             sourceSnapshot.holdings === snapshot.holdings &&
             sourceSnapshot.fxRates === snapshot.fxRates &&
-            sourceSnapshot.quotes === snapshot.quotes
+            sourceSnapshot.quotes === snapshot.quotes &&
+            sourceSnapshot.books === snapshot.books &&
+            sourceSnapshot.subcategories === snapshot.subcategories &&
+            activeBook.id == resolveActiveBook(snapshot).id
 
     fun matchesPrefs(
         displayCurrency: String,
@@ -168,11 +179,12 @@ data class SnapshotDerivedIndex(
                 } else {
                     val yearMonth = runCatching { YearMonth.parse(selectedYearMonth) }.getOrDefault(YearMonth.now())
                     ValuationEngine.monthlySummaryNormalized(
-                        transactions = snapshot.transactions,
+                        transactions = previous.activeBookTransactions,
                         categories = snapshot.categories,
                         year = yearMonth.year,
                         month = yearMonth.monthValue,
                         normalizedFxRates = previous.normalizedFxRates,
+                        bookId = previous.activeBook.id,
                     )
                 }
                 val home = if (sameHome) {
@@ -181,9 +193,10 @@ data class SnapshotDerivedIndex(
                     ValuationEngine.computeCategoryTotalsForPeriodNormalized(
                         period = homePeriod,
                         anchorDate = homeAnchorDate,
-                        categories = snapshot.categories,
-                        transactions = snapshot.transactions,
+                        categories = previous.activeBookCategories,
+                        transactions = previous.activeBookTransactions,
                         normalizedFxRates = previous.normalizedFxRates,
+                        bookId = previous.activeBook.id,
                     )
                 }
                 val missingFx = if (netWorth === previous.netWorthSummary && monthly === previous.monthlyStats) {
@@ -213,6 +226,21 @@ data class SnapshotDerivedIndex(
             val archivedAccounts = allActiveAccounts.filter { it.archived }
             val activeCategories = snapshot.categories.filter { it.deletedAt == null }
             val activeTransactions = snapshot.transactions.filter { it.deletedAt == null }
+            val activeBook = resolveActiveBook(snapshot)
+            val activeBookCategories = snapshot.categories
+                .filter { it.deletedAt == null && it.bookId == activeBook.id }
+                .sortedWith(compareBy({ it.sortOrder }, { it.id }))
+            val allCategoriesById = snapshot.categories.associateBy { it.id }
+            val subcategoriesByCategoryId = snapshot.subcategories
+                .filter { it.deletedAt == null }
+                .groupBy { it.categoryId }
+                .mapValues { (_, list) -> list.sortedWith(compareBy({ it.sortOrder }, { it.id })) }
+            val activeBookTransactions = snapshot.transactions.filter {
+                it.deletedAt == null && it.txType != TxType.TRANSFER && it.bookId == activeBook.id
+            }
+            val globalTransfers = snapshot.transactions
+                .filter { it.deletedAt == null && it.txType == TxType.TRANSFER }
+                .sortedWith(compareByDescending<LedgerTransaction> { it.date }.thenByDescending { it.timestampMillis })
             val accountsById = snapshot.accounts.associateBy { it.id }
             val categoriesById = snapshot.categories.associateBy { it.id }
             val assetsByKey = snapshot.assets.associateBy { it.key }
@@ -229,18 +257,20 @@ data class SnapshotDerivedIndex(
             )
             val yearMonth = runCatching { YearMonth.parse(selectedYearMonth) }.getOrDefault(YearMonth.now())
             val monthly = ValuationEngine.monthlySummaryNormalized(
-                transactions = snapshot.transactions,
+                transactions = activeBookTransactions,
                 categories = snapshot.categories,
                 year = yearMonth.year,
                 month = yearMonth.monthValue,
                 normalizedFxRates = normalizedFxRates,
+                bookId = activeBook.id,
             )
             val home = ValuationEngine.computeCategoryTotalsForPeriodNormalized(
                 period = homePeriod,
                 anchorDate = homeAnchorDate,
-                categories = snapshot.categories,
-                transactions = snapshot.transactions,
+                categories = activeBookCategories,
+                transactions = activeBookTransactions,
                 normalizedFxRates = normalizedFxRates,
+                bookId = activeBook.id,
             )
             return SnapshotDerivedIndex(
                 fxRates = fxRates,
@@ -250,6 +280,12 @@ data class SnapshotDerivedIndex(
                 allActiveAccounts = allActiveAccounts,
                 activeCategories = activeCategories,
                 activeTransactions = activeTransactions,
+                activeBook = activeBook,
+                activeBookCategories = activeBookCategories,
+                allCategoriesById = allCategoriesById,
+                subcategoriesByCategoryId = subcategoriesByCategoryId,
+                activeBookTransactions = activeBookTransactions,
+                globalTransfers = globalTransfers,
                 accountsById = accountsById,
                 categoriesById = categoriesById,
                 assetsByKey = assetsByKey,
@@ -339,6 +375,16 @@ data class MainUiState(
     val allActiveAccounts: List<Account> get() = activeDerivedIndex.allActiveAccounts
     val activeCategories: List<Category> get() = activeDerivedIndex.activeCategories
     val activeTransactions: List<LedgerTransaction> get() = activeDerivedIndex.activeTransactions
+    /** 活跃账本（按 sortOrder 排序）。 */
+    val books: List<LedgerBook>
+        get() = snapshot.books.filter { it.deletedAt == null }.sortedWith(compareBy({ it.sortOrder }, { it.id }))
+    /** 当前账本；来自 syncMeta.activeBookId，回退首个活跃账本。 */
+    val activeBook: LedgerBook get() = activeDerivedIndex.activeBook
+    val activeBookCategories: List<Category> get() = activeDerivedIndex.activeBookCategories
+    val allCategoriesById: Map<Long, Category> get() = activeDerivedIndex.allCategoriesById
+    val subcategoriesByCategoryId: Map<Long, List<Subcategory>> get() = activeDerivedIndex.subcategoriesByCategoryId
+    val activeBookTransactions: List<LedgerTransaction> get() = activeDerivedIndex.activeBookTransactions
+    val globalTransfers: List<LedgerTransaction> get() = activeDerivedIndex.globalTransfers
     val accountsById: Map<Long, Account> get() = activeDerivedIndex.accountsById
     val categoriesById: Map<Long, Category> get() = activeDerivedIndex.categoriesById
     val assetsByKey: Map<String, Asset> get() = activeDerivedIndex.assetsByKey
@@ -394,6 +440,33 @@ data class MainUiState(
     /** 展示币种紧凑金额文案。 */
     fun displayPlainMoney(amountCny: Double): String =
         formatPlainTrimMoney(convertFromCny(amountCny), displayCurrency)
+
+    /** 把 CNY 金额折算为当前账本主币种。 */
+    fun convertFromCnyToBook(amountCny: Double): Double =
+        ValuationEngine.convertNormalized(amountCny, "CNY", activeBook.currency, normalizedFxRates).amount
+
+    /** 当前账本主币种金额文案（去多余尾零）。 */
+    fun bookMoney(amountCny: Double, signed: Boolean = false): String =
+        formatTrimMoney(convertFromCnyToBook(amountCny), activeBook.currency, signed)
+
+    /** 当前账本主币种紧凑金额文案。 */
+    fun bookPlainMoney(amountCny: Double): String =
+        formatPlainTrimMoney(convertFromCnyToBook(amountCny), activeBook.currency)
+}
+
+private fun resolveActiveBook(snapshot: AppSnapshot): LedgerBook {
+    val activeBooks = snapshot.books
+        .filter { it.deletedAt == null }
+        .sortedWith(compareBy({ it.sortOrder }, { it.id }))
+    return activeBooks.firstOrNull { it.id == snapshot.syncMeta.activeBookId }
+        ?: activeBooks.firstOrNull()
+        ?: LedgerBook(
+            id = 1L,
+            uuid = LedgerBook.DEFAULT_UUID,
+            name = LedgerBook.DEFAULT_NAME,
+            currency = LedgerBook.DEFAULT_CURRENCY,
+            sortOrder = 0,
+        )
 }
 
 private fun normalizeCurrencyKey(code: String): String =
@@ -907,9 +980,15 @@ class MainViewModel(
                 rejected("转入币种应为 3 位字母代码", onDone); return
             }
         }
+        val currentBook = _state.value.activeBook
+        val lockedCurrency = if (isTransfer) currency else currentBook.currency
+        val accountAmount = if (isTransfer) null else transaction.accountAmount
+        if (accountAmount != null && (!accountAmount.isFinite() || accountAmount <= 0.0)) {
+            rejected("账户实扣/实入金额必须大于 0", onDone); return
+        }
         val prepared = transaction.copy(
             amount = amount,
-            currency = currency,
+            currency = lockedCurrency,
             date = date,
             note = transaction.note.trim(),
             subcategory = if (isTransfer) null else transaction.subcategory?.trim()?.ifEmpty { null },
@@ -917,6 +996,8 @@ class MainViewModel(
             toAmount = if (isTransfer) transaction.toAmount else null,
             toCurrency = if (isTransfer) transaction.toCurrency?.trim()?.uppercase(Locale.ROOT)?.ifEmpty { null } else null,
             categoryId = if (isTransfer) null else transaction.categoryId,
+            bookId = if (isTransfer) null else currentBook.id,
+            accountAmount = accountAmount,
             uuid = transaction.uuid.ifBlank { UUID.randomUUID().toString() },
             timestampMillis = if (transaction.timestampMillis > 0L) transaction.timestampMillis else timestampForDate(date, now()),
             updatedAt = now(),
@@ -1375,6 +1456,169 @@ class MainViewModel(
         }
     }
 
+    // ---- 多币种独立账本 ----
+
+    fun selectBook(bookId: Long) {
+        if (_state.value.books.none { it.id == bookId }) {
+            reportError("账本不存在")
+            return
+        }
+        submit(successMessage = { "已切换账本" }) { repo -> repo.setActiveBookId(bookId) }
+    }
+
+    fun createBook(
+        name: String,
+        currency: String,
+        copyCategoriesFromBookId: Long? = null,
+        onDone: ((Result<Long>) -> Unit)? = null,
+    ) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) { rejected("账本名称不能为空", onDone); return }
+        val code = currency.trim().uppercase(Locale.ROOT)
+        if (!CURRENCY_REGEX.matches(code)) { rejected("币种应为 3 位字母代码", onDone); return }
+        submit(
+            successMessage = { "已新建账本「$trimmed」" },
+            onDone = onDone,
+        ) { repo ->
+            val created = repo.createBook(trimmed, code, copyCategoriesFromBookId)
+            repo.setActiveBookId(created.id)
+            created.id
+        }
+    }
+
+    fun renameBook(bookId: Long, newName: String, onDone: ((Result<Unit>) -> Unit)? = null) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) { rejected("账本名称不能为空", onDone); return }
+        submit(successMessage = { "已重命名账本" }, onDone = onDone) { repo ->
+            repo.renameBook(bookId, trimmed)
+        }
+    }
+
+    fun reorderBooks(orderedIds: List<Long>, onDone: ((Result<Unit>) -> Unit)? = null) {
+        if (orderedIds.isEmpty()) { rejected("账本顺序不能为空", onDone); return }
+        submit(successMessage = { "账本顺序已保存" }, onDone = onDone) { repo ->
+            repo.reorderBooks(orderedIds)
+        }
+    }
+
+    fun deleteBook(bookId: Long, onDone: ((Result<Unit>) -> Unit)? = null) {
+        val activeBooks = _state.value.books
+        if (activeBooks.size <= 1) { rejected("至少保留一个账本", onDone); return }
+        submit(successMessage = { "已删除账本" }, onDone = onDone) { repo ->
+            repo.deleteBook(bookId)
+        }
+    }
+
+    // ---- 收支分类与二级分类 ----
+
+    fun saveCategory(
+        category: Category,
+        pendingSubcategories: List<Subcategory> = emptyList(),
+        onDone: ((Result<Long>) -> Unit)? = null,
+    ) {
+        val name = category.name.trim()
+        if (name.isEmpty()) { rejected("分类名称不能为空", onDone); return }
+        val current = _state.value
+        val bookId = current.activeBook.id
+        val prepared = category.copy(
+            name = name,
+            bookId = bookId,
+            uuid = category.uuid.ifBlank { UUID.randomUUID().toString() },
+            updatedAt = now(),
+            deletedAt = null,
+        )
+        submit(successMessage = { "已保存分类「$name」" }, onDone = onDone) { repo ->
+            val categoryId = repo.upsertCategory(prepared)
+            pendingSubcategories.forEachIndexed { index, sub ->
+                val subName = sub.name.trim()
+                if (subName.isNotEmpty()) {
+                    repo.upsertSubcategory(
+                        sub.copy(
+                            id = if (sub.id > 0L) sub.id else 0L,
+                            uuid = sub.uuid.ifBlank { UUID.randomUUID().toString() },
+                            categoryId = categoryId,
+                            name = subName,
+                            sortOrder = index,
+                            updatedAt = now(),
+                            deletedAt = null,
+                        ),
+                    )
+                }
+            }
+            categoryId
+        }
+    }
+
+    fun reorderCategories(txType: TxType, orderedIds: List<Long>, onDone: ((Result<Unit>) -> Unit)? = null) {
+        if (orderedIds.isEmpty()) { rejected("分类顺序不能为空", onDone); return }
+        val bookId = _state.value.activeBook.id
+        submit(successMessage = { "分类排序已保存" }, onDone = onDone) { repo ->
+            repo.reorderCategories(bookId, txType, orderedIds)
+        }
+    }
+
+    fun deleteCategory(categoryId: Long, onDone: ((Result<Unit>) -> Unit)? = null) {
+        val state = _state.value
+        val target = state.allCategoriesById[categoryId]
+        if (target != null) {
+            val activeCount = state.activeBookCategories.count { it.txType == target.txType }
+            if (activeCount <= 1) {
+                rejected("每种类型至少保留一个分类", onDone)
+                return
+            }
+        }
+        submit(successMessage = { "已删除分类" }, onDone = onDone) { repo ->
+            repo.softDeleteCategory(categoryId)
+        }
+    }
+
+    fun restoreDefaultCategories(txType: TxType? = null, onDone: ((Result<Unit>) -> Unit)? = null) {
+        val bookId = _state.value.activeBook.id
+        submit(successMessage = { "已恢复默认分类" }, onDone = onDone) { repo ->
+            repo.restoreDefaultCategories(bookId, txType)
+        }
+    }
+
+    fun saveSubcategory(
+        categoryId: Long,
+        name: String,
+        existingId: Long? = null,
+        onDone: ((Result<Long>) -> Unit)? = null,
+    ) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) { rejected("二级分类名称不能为空", onDone); return }
+        val state = _state.value
+        val existing = existingId?.let { id ->
+            state.subcategoriesByCategoryId.values.flatten().firstOrNull { it.id == id }
+        }
+        val nextSort = (state.subcategoriesByCategoryId[categoryId]?.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val prepared = Subcategory(
+            id = existingId ?: 0L,
+            uuid = existing?.uuid?.ifBlank { UUID.randomUUID().toString() } ?: UUID.randomUUID().toString(),
+            categoryId = categoryId,
+            name = trimmed,
+            sortOrder = existing?.sortOrder ?: nextSort,
+            updatedAt = now(),
+            deletedAt = null,
+        )
+        submit(successMessage = { "已保存二级分类「$trimmed」" }, onDone = onDone) { repo ->
+            repo.upsertSubcategory(prepared)
+        }
+    }
+
+    fun reorderSubcategories(categoryId: Long, orderedIds: List<Long>, onDone: ((Result<Unit>) -> Unit)? = null) {
+        if (orderedIds.isEmpty()) { rejected("二级分类顺序不能为空", onDone); return }
+        submit(successMessage = { "二级分类排序已保存" }, onDone = onDone) { repo ->
+            repo.reorderSubcategories(categoryId, orderedIds)
+        }
+    }
+
+    fun deleteSubcategory(subcategoryId: Long, onDone: ((Result<Unit>) -> Unit)? = null) {
+        submit(successMessage = { "已删除二级分类" }, onDone = onDone) { repo ->
+            repo.softDeleteSubcategory(subcategoryId)
+        }
+    }
+
     // ---- 策略分组与手动排序 ----
 
     fun saveStrategyGroup(group: StrategyGroup, onDone: ((Result<Unit>) -> Unit)? = null) {
@@ -1414,6 +1658,21 @@ class MainViewModel(
         if (groupId.trim().isEmpty()) { rejected("请选择策略分组", onDone); return }
         submit(successMessage = { "已更新资产策略分组" }, onDone = onDone) { repo ->
             repo.assignAssetsToStrategyGroup(assetKeys, groupId.trim())
+        }
+    }
+
+    fun moveAssetToStrategyGroup(
+        assetKey: String,
+        targetGroupId: String,
+        orderedAssetKeys: List<String>,
+        onDone: ((Result<Unit>) -> Unit)? = null,
+    ) {
+        val key = assetKey.trim()
+        val target = targetGroupId.trim()
+        if (key.isEmpty()) { rejected("缺少证券代码", onDone); return }
+        if (target.isEmpty()) { rejected("请选择策略分组", onDone); return }
+        submit(successMessage = { "已更新资产策略分组" }, onDone = onDone) { repo ->
+            repo.moveAssetToStrategyGroup(key, target, orderedAssetKeys)
         }
     }
 

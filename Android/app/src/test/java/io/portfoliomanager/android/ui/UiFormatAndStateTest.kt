@@ -209,6 +209,7 @@ class UiFormatAndStateTest {
                 date = "2026-02-10",
                 timestampMillis = 1L,
                 subcategory = "午餐",
+                bookId = 1L,
             ),
             LedgerTransaction(
                 id = 2L,
@@ -220,6 +221,7 @@ class UiFormatAndStateTest {
                 currency = "CNY",
                 date = "2026-02-15",
                 timestampMillis = 2L,
+                bookId = 1L,
             ),
         )
         val asset = Asset(

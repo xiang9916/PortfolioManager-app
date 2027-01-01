@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
@@ -29,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -36,15 +38,24 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -90,6 +101,7 @@ internal fun AccountsInvestCard(
     onClickPosition: (PositionValuation) -> Unit,
     onReorderGroupPositions: (List<String>) -> Unit,
     onReorderAllPositions: (List<String>) -> Unit,
+    onMoveAssetToStrategyGroup: (String, String, List<String>) -> Unit = { _, _, _ -> },
 ) {
     val theme = LocalLedgerTheme.current
     val spacing = LocalLedgerSpacing.current
@@ -308,109 +320,18 @@ internal fun AccountsInvestCard(
 
         when (investViewMode) {
             InvestViewMode.BY_STRATEGY -> {
-                val totalInvestCny = valuation.totalMarketValueCny
-                val visibleGroups = strategyGroups.filter { grp ->
-                    val cnt = assetCountByGroup[grp.id] ?: 0
-                    !(grp.isDefault && cnt == 0)
-                }
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (visibleGroups.isEmpty() && sortedPositions.isEmpty()) {
-                        EmptyHint("暂无证券持仓，点击「+ 持仓」录入或新建策略分组。")
-                    } else {
-                        visibleGroups.forEachIndexed { grpIdx, grp ->
-                            if (grpIdx > 0) FullRowDivider()
-                            val groupPositions = sortedPositions.filter {
-                                it.strategyGroupId.ifBlank { StrategyGroup.DEFAULT_ID } == grp.id
-                            }
-                            val groupVal = groupPositions.sumOf { it.marketValueCny }
-                            val groupShare = if (totalInvestCny > 0.0) groupVal / totalInvestCny * 100.0 else 0.0
-                            val isGroupExpanded = collapsedStrategyGroups[grp.id] != true
-                            // 扁平化现代分组头：左侧弹性占位 + 右侧金额/占比与箭头严格右对齐
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(theme.trackGray.copy(alpha = if (theme.isDark) 0.30f else 0.40f))
-                                    .clickable { collapsedStrategyGroups[grp.id] = isGroupExpanded }
-                                    .padding(horizontal = spacing.cardPaddingHorizontal, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    StrategyGroupBadge(iconKey = grp.icon, sizeDp = 24)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = grp.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = theme.inkPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    SubtleInlineTag("${groupPositions.size}")
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = if (masked) "****" else state.displayMoney(groupVal),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = theme.inkPrimary,
-                                        maxLines = 1,
-                                    )
-                                    Text(
-                                        text = if (masked) "****" else formatPercent(groupShare, 1, signed = false),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = theme.textMuted,
-                                        maxLines = 1,
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowDown,
-                                    contentDescription = if (isGroupExpanded) "折叠分组" else "展开分组",
-                                    tint = theme.textMuted,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .rotate(if (isGroupExpanded) 0f else -90f),
-                                )
-                            }
-                            if (isGroupExpanded) {
-                                if (groupPositions.isEmpty()) {
-                                    EmptyHint("该策略分组暂无资产，可在「归组」中分配。")
-                                } else {
-                                    ReorderableHoldingList(
-                                        state = state,
-                                        positions = groupPositions,
-                                        missingAssetKeys = valuation.missingAssetKeys,
-                                        masked = masked,
-                                        onClickPosition = onClickPosition,
-                                        onReorder = onReorderGroupPositions,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    FullRowDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenCreateStrategyGroup)
-                            .padding(vertical = 11.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "+ 新建策略分组",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = theme.primary,
-                        )
-                    }
-                }
+                StrategyGroupedHoldings(
+                    state = state,
+                    strategyGroups = strategyGroups,
+                    sortedPositions = sortedPositions,
+                    assetCountByGroup = assetCountByGroup,
+                    collapsedStrategyGroups = collapsedStrategyGroups,
+                    missingAssetKeys = valuation.missingAssetKeys,
+                    masked = masked,
+                    onClickPosition = onClickPosition,
+                    onOpenCreateStrategyGroup = onOpenCreateStrategyGroup,
+                    onMoveAssetToStrategyGroup = onMoveAssetToStrategyGroup,
+                )
             }
 
             InvestViewMode.BY_MARKET -> {
@@ -447,6 +368,431 @@ internal fun AccountsInvestCard(
                 }
             }
         }
+    }
+}
+
+private data class StrategyDropTarget(
+    val groupId: String,
+    val anchorAssetKey: String? = null,
+    val placeAfter: Boolean = false,
+)
+
+/**
+ * 按策略分组的跨分组统一长按拖动容器：
+ * 每只资产行、每个分组头部（含折叠态）、空分组占位、动态浮现的空默认分组放置区都是落点；
+ * 松手后构造新的全局 orderedAssetKeys 并回调原子落盘。
+ */
+@Composable
+private fun StrategyGroupedHoldings(
+    state: MainUiState,
+    strategyGroups: List<StrategyGroup>,
+    sortedPositions: List<PositionValuation>,
+    assetCountByGroup: Map<String, Int>,
+    collapsedStrategyGroups: MutableMap<String, Boolean>,
+    missingAssetKeys: Set<String>,
+    masked: Boolean,
+    onClickPosition: (PositionValuation) -> Unit,
+    onOpenCreateStrategyGroup: () -> Unit,
+    onMoveAssetToStrategyGroup: (String, String, List<String>) -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val spacing = LocalLedgerSpacing.current
+    val haptic = LocalHapticFeedback.current
+    val valuation = state.portfolioValuation
+    val totalInvestCny = valuation.totalMarketValueCny
+    val zones = remember { mutableStateMapOf<String, Rect>() }
+    val coordinates = remember { mutableStateMapOf<String, LayoutCoordinates>() }
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var dragRootPoint by remember { mutableStateOf(Offset.Zero) }
+    var hoverTarget by remember { mutableStateOf<StrategyDropTarget?>(null) }
+
+    val visibleGroups = strategyGroups.filter { grp ->
+        val cnt = assetCountByGroup[grp.id] ?: 0
+        !(grp.isDefault && cnt == 0)
+    }
+    val defaultHasAssets = (assetCountByGroup[StrategyGroup.DEFAULT_ID] ?: 0) > 0
+    val showDefaultDropZone = draggingKey != null && !defaultHasAssets
+    val latestSortedPositions by rememberUpdatedState(sortedPositions)
+    val latestStrategyGroups by rememberUpdatedState(strategyGroups)
+    val latestVisibleGroups by rememberUpdatedState(visibleGroups)
+    val latestDefaultHasAssets by rememberUpdatedState(defaultHasAssets)
+    val latestOnMoveAssetToStrategyGroup by rememberUpdatedState(onMoveAssetToStrategyGroup)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            zones.clear()
+            coordinates.clear()
+        }
+    }
+
+    fun computeHover(point: Offset): StrategyDropTarget? {
+        for (pos in latestSortedPositions) {
+            if (pos.assetKey == draggingKey) continue
+            val rect = zones["asset:${pos.assetKey}"] ?: continue
+            if (rect.contains(point)) {
+                val groupId = pos.strategyGroupId.ifBlank { StrategyGroup.DEFAULT_ID }
+                return StrategyDropTarget(
+                    groupId = groupId,
+                    anchorAssetKey = pos.assetKey,
+                    placeAfter = point.y > rect.center.y,
+                )
+            }
+        }
+        if (draggingKey != null && !latestDefaultHasAssets) {
+            zones["default-zone"]?.takeIf { it.contains(point) }?.let {
+                return StrategyDropTarget(groupId = StrategyGroup.DEFAULT_ID)
+            }
+        }
+        for (grp in latestVisibleGroups) {
+            zones["group:${grp.id}"]?.takeIf { it.contains(point) }?.let {
+                return StrategyDropTarget(groupId = grp.id)
+            }
+            zones["empty:${grp.id}"]?.takeIf { it.contains(point) }?.let {
+                return StrategyDropTarget(groupId = grp.id)
+            }
+        }
+        return null
+    }
+
+    fun resetDragState() {
+        draggingKey = null
+        dragOffsetY = 0f
+        dragRootPoint = Offset.Zero
+        hoverTarget = null
+        zones.remove("default-zone")
+    }
+
+    fun completeDrop() {
+        val key = draggingKey
+        val target = hoverTarget
+        if (key != null && target != null) {
+            val groupLists = LinkedHashMap<String, MutableList<String>>()
+            latestStrategyGroups.forEach { group -> groupLists[group.id] = mutableListOf() }
+            latestSortedPositions.forEach { pos ->
+                val gid = pos.strategyGroupId.ifBlank { StrategyGroup.DEFAULT_ID }
+                groupLists.getOrPut(gid) { mutableListOf() }.add(pos.assetKey)
+            }
+            groupLists.values.forEach { list -> list.remove(key) }
+            val targetList = groupLists.getOrPut(target.groupId) { mutableListOf() }
+            var insertIndex = targetList.size
+            if (target.anchorAssetKey != null) {
+                val idx = targetList.indexOf(target.anchorAssetKey)
+                if (idx >= 0) {
+                    insertIndex = (if (target.placeAfter) idx + 1 else idx).coerceIn(0, targetList.size)
+                }
+            }
+            targetList.add(insertIndex, key)
+            val ordered = mutableListOf<String>()
+            latestStrategyGroups.forEach { group -> ordered.addAll(groupLists[group.id].orEmpty()) }
+            latestSortedPositions.forEach { pos -> if (pos.assetKey !in ordered) ordered.add(pos.assetKey) }
+            if (ordered.isNotEmpty()) {
+                latestOnMoveAssetToStrategyGroup(key, target.groupId, ordered)
+            }
+        }
+        resetDragState()
+    }
+
+    val latestComputeHover = rememberUpdatedState<(Offset) -> StrategyDropTarget?> { point ->
+        computeHover(point)
+    }
+    val latestCompleteDrop = rememberUpdatedState<() -> Unit> { completeDrop() }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (visibleGroups.isEmpty() && sortedPositions.isEmpty()) {
+            EmptyHint("暂无证券持仓，点击「+ 持仓」录入或新建策略分组。")
+        } else {
+            visibleGroups.forEachIndexed { grpIdx, grp ->
+                DisposableEffect(grp.id) {
+                    onDispose {
+                        zones.remove("group:${grp.id}")
+                        zones.remove("empty:${grp.id}")
+                    }
+                }
+                if (grpIdx > 0) FullRowDivider()
+                val groupPositions = sortedPositions.filter {
+                    it.strategyGroupId.ifBlank { StrategyGroup.DEFAULT_ID } == grp.id
+                }
+                val groupVal = groupPositions.sumOf { it.marketValueCny }
+                val groupShare = if (totalInvestCny > 0.0) groupVal / totalInvestCny * 100.0 else 0.0
+                val isGroupExpanded = collapsedStrategyGroups[grp.id] != true
+                val headerTargeted = hoverTarget?.let {
+                    it.groupId == grp.id && it.anchorAssetKey == null
+                } == true
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            zones["group:${grp.id}"] = coords.boundsInRoot()
+                        }
+                        .background(
+                            when {
+                                headerTargeted -> theme.primary.copy(alpha = 0.16f)
+                                else -> theme.trackGray.copy(alpha = if (theme.isDark) 0.30f else 0.40f)
+                            },
+                        )
+                        .then(
+                            if (headerTargeted) {
+                                Modifier.border(1.dp, theme.primary, RoundedCornerShape(0.dp))
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clickable(enabled = draggingKey == null) {
+                            collapsedStrategyGroups[grp.id] = isGroupExpanded
+                        }
+                        .padding(horizontal = spacing.cardPaddingHorizontal, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StrategyGroupBadge(iconKey = grp.icon, sizeDp = 24)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = grp.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = theme.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        SubtleInlineTag("${groupPositions.size}")
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = if (masked) "****" else state.displayMoney(groupVal),
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.inkPrimary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = if (masked) "****" else formatPercent(groupShare, 1, signed = false),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = theme.textMuted,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = if (isGroupExpanded) "折叠分组" else "展开分组",
+                        tint = theme.textMuted,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .rotate(if (isGroupExpanded) 0f else -90f),
+                    )
+                }
+                if (isGroupExpanded) {
+                    if (groupPositions.isEmpty()) {
+                        val emptyTargeted = hoverTarget?.let {
+                            it.groupId == grp.id && it.anchorAssetKey == null
+                        } == true
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    zones["empty:${grp.id}"] = coords.boundsInRoot()
+                                }
+                                .background(
+                                    if (emptyTargeted) theme.primary.copy(alpha = 0.14f)
+                                    else theme.trackGray.copy(alpha = 0.18f),
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (emptyTargeted) theme.primary else theme.hairline,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
+                        ) {
+                            Text(
+                                text = if (grp.isDefault) "默认分组暂无资产" else "该策略分组暂无资产，可长按拖动持仓移入或使用「归组」分配。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (emptyTargeted) theme.primary else theme.textMuted,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    } else {
+                        groupPositions.forEachIndexed { index, position ->
+                            androidx.compose.runtime.key(position.assetKey) {
+                                DisposableEffect(position.assetKey) {
+                                    onDispose {
+                                        zones.remove("asset:${position.assetKey}")
+                                        coordinates.remove("asset:${position.assetKey}")
+                                    }
+                                }
+                                val isDragging = draggingKey == position.assetKey
+                                val hovered = hoverTarget?.anchorAssetKey == position.assetKey
+                                val placeAfter = hoverTarget?.placeAfter == true
+                                val scale by animateFloatAsState(
+                                    targetValue = if (isDragging) 1.015f else 1f,
+                                    animationSpec = tween(140),
+                                    label = "strategy_holding_drag_scale",
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onGloballyPositioned { coords ->
+                                            zones["asset:${position.assetKey}"] = coords.boundsInRoot()
+                                            coordinates["asset:${position.assetKey}"] = coords
+                                        }
+                                        .zIndex(if (isDragging) 10f else 0f)
+                                        .graphicsLayer {
+                                            translationY = if (isDragging) dragOffsetY else 0f
+                                            scaleX = scale
+                                            scaleY = scale
+                                            shadowElevation = if (isDragging) 12f else 0f
+                                        }
+                                        .clip(RoundedCornerShape(if (isDragging) 12.dp else 0.dp))
+                                        .background(if (isDragging) theme.barBg.copy(alpha = 0.85f) else Color.Transparent)
+                                        .pointerInput(position.assetKey) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { offset ->
+                                                    val coords = coordinates["asset:${position.assetKey}"]
+                                                    val startRect = zones["asset:${position.assetKey}"]
+                                                    val rootPoint = coords?.localToRoot(offset)
+                                                        ?: Offset(
+                                                            (startRect?.left ?: 0f) + offset.x,
+                                                            (startRect?.top ?: 0f) + offset.y,
+                                                        )
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    draggingKey = position.assetKey
+                                                    dragOffsetY = 0f
+                                                    dragRootPoint = rootPoint
+                                                    hoverTarget = latestComputeHover.value(rootPoint)
+                                                },
+                                                onDragEnd = { latestCompleteDrop.value() },
+                                                onDragCancel = { resetDragState() },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffsetY += dragAmount.y
+                                                    dragRootPoint = Offset(
+                                                        dragRootPoint.x + dragAmount.x,
+                                                        dragRootPoint.y + dragAmount.y,
+                                                    )
+                                                    hoverTarget = latestComputeHover.value(dragRootPoint)
+                                                },
+                                            )
+                                        },
+                                ) {
+                                    if (index > 0) InsetRowDivider()
+                                    if (hovered && !placeAfter) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(2.5.dp)
+                                                .background(theme.primary),
+                                        )
+                                    }
+                                    HoldingRow(
+                                        state = state,
+                                        position = position,
+                                        missingAsset = position.assetKey in missingAssetKeys,
+                                        masked = masked,
+                                        onClick = { if (draggingKey == null) onClickPosition(position) },
+                                    )
+                                    if (hovered && placeAfter) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(2.5.dp)
+                                                .background(theme.primary),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (grpIdx == visibleGroups.lastIndex && draggingKey != null && !defaultHasAssets) {
+                    DefaultGroupDropZone(
+                        targeted = hoverTarget?.let {
+                            it.groupId == StrategyGroup.DEFAULT_ID && it.anchorAssetKey == null
+                        } == true,
+                        modifier = Modifier.onGloballyPositioned { coords ->
+                            zones["default-zone"] = coords.boundsInRoot()
+                        },
+                    )
+                    DisposableEffect(Unit) {
+                        onDispose { zones.remove("default-zone") }
+                    }
+                }
+            }
+            if (showDefaultDropZone && visibleGroups.isEmpty()) {
+                DefaultGroupDropZone(
+                    targeted = hoverTarget?.let {
+                        it.groupId == StrategyGroup.DEFAULT_ID && it.anchorAssetKey == null
+                    } == true,
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        zones["default-zone"] = coords.boundsInRoot()
+                    },
+                )
+                DisposableEffect(Unit) {
+                    onDispose { zones.remove("default-zone") }
+                }
+            }
+        }
+        FullRowDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = draggingKey == null, onClick = onOpenCreateStrategyGroup)
+                .padding(vertical = 11.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "+ 新建策略分组",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = theme.primary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DefaultGroupDropZone(
+    targeted: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val theme = LocalLedgerTheme.current
+    val borderColor = if (targeted) theme.primary else theme.primary.copy(alpha = 0.55f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .drawBehind {
+                drawRoundRect(
+                    color = if (targeted) borderColor.copy(alpha = 0.16f) else Color.Transparent,
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx()),
+                )
+                drawRoundRect(
+                    color = borderColor,
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx()),
+                    style = Stroke(
+                        width = if (targeted) 2.dp.toPx() else 1.4.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 9f), 0f),
+                    ),
+                )
+            }
+            .padding(vertical = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "拖到此处移入「默认分组」",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (targeted) theme.primary else theme.primary.copy(alpha = 0.80f),
+            textAlign = TextAlign.Center,
+        )
     }
 }
 

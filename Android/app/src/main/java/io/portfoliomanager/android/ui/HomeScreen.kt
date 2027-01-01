@@ -56,8 +56,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.portfoliomanager.android.domain.Category
 import io.portfoliomanager.android.domain.CategoryPeriodTotal
 import io.portfoliomanager.android.domain.HomePeriod
+import io.portfoliomanager.android.domain.Subcategory
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LocalLedgerSpacing
@@ -69,29 +71,52 @@ import io.portfoliomanager.android.ui.theme.parseHexColor
 fun HomeScreen(
     state: MainUiState,
     listState: LazyListState = rememberLazyListState(),
-    onSetDisplayCurrency: (String) -> Unit,
     onCyclePeriod: () -> Unit,
     onShiftAnchor: (Long) -> Unit,
     onOpenEntry: (CalculatorEntryRequest) -> Unit,
     onOpenDailyNavHistory: () -> Unit = {},
+    onSelectBook: (Long) -> Unit,
+    onCreateBook: (String, String, Long?) -> Unit,
+    onRenameBook: (Long, String) -> Unit,
+    onReorderBooks: (List<Long>) -> Unit,
+    onDeleteBook: (Long) -> Unit,
+    onSaveCategory: (Category, List<Subcategory>) -> Unit,
+    onReorderCategories: (TxType, List<Long>) -> Unit,
+    onDeleteCategory: (Long) -> Unit,
+    onRestoreDefaultCategories: (TxType) -> Unit,
+    onSaveSubcategory: (Long, String, Long?) -> Unit,
+    onReorderSubcategories: (Long, List<Long>) -> Unit,
+    onDeleteSubcategory: (Long) -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
     val spacing = LocalLedgerSpacing.current
-    var showCurrencyPicker by remember { mutableStateOf(false) }
+    var showBookManager by remember { mutableStateOf(false) }
+    var showCategoryManager by remember { mutableStateOf(false) }
+    var categoryManagerType by remember { mutableStateOf(TxType.EXPENSE) }
+    var categoryManagerEditId by remember { mutableStateOf<Long?>(null) }
     var expenseExpanded by rememberSaveable { mutableStateOf(true) }
     var incomeExpanded by rememberSaveable { mutableStateOf(true) }
-    val expenseTotals = remember(state.homeCategoryTotals) {
-        state.homeCategoryTotals
-            .filter { it.category.txType == TxType.EXPENSE }
-            .sortedWith(compareBy({ it.category.sortOrder }, { it.category.id }))
+    val totalsByCategory = remember(state.homeCategoryTotals) {
+        state.homeCategoryTotals.associateBy { it.category.id }
     }
-    val incomeTotals = remember(state.homeCategoryTotals) {
-        state.homeCategoryTotals
-            .filter { it.category.txType == TxType.INCOME }
-            .sortedWith(compareBy({ it.category.sortOrder }, { it.category.id }))
+    val expenseTotals = remember(state.activeBookCategories, totalsByCategory) {
+        state.activeBookCategories
+            .filter { it.txType == TxType.EXPENSE }
+            .sortedWith(compareBy({ it.sortOrder }, { it.id }))
+            .map { category -> totalsByCategory[category.id] ?: CategoryPeriodTotal(category, 0.0) }
     }
-    val expenseRows = remember(expenseTotals) { expenseTotals.chunked(3) }
-    val incomeRows = remember(incomeTotals) { incomeTotals.chunked(3) }
+    val incomeTotals = remember(state.activeBookCategories, totalsByCategory) {
+        state.activeBookCategories
+            .filter { it.txType == TxType.INCOME }
+            .sortedWith(compareBy({ it.sortOrder }, { it.id }))
+            .map { category -> totalsByCategory[category.id] ?: CategoryPeriodTotal(category, 0.0) }
+    }
+    val expenseRows = remember(expenseTotals) {
+        (expenseTotals.map { HomeGridCell(it, null) } + HomeGridCell(null, TxType.EXPENSE)).chunked(3)
+    }
+    val incomeRows = remember(incomeTotals) {
+        (incomeTotals.map { HomeGridCell(it, null) } + HomeGridCell(null, TxType.INCOME)).chunked(3)
+    }
     val periodBadge = when (state.homePeriod) {
         HomePeriod.DAY -> "日"
         HomePeriod.MONTH -> "月"
@@ -121,9 +146,9 @@ fun HomeScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = theme.inkPrimary,
                             )
-                            CurrencyBadgePill(
-                                currencyCode = state.displayCurrency,
-                                onClick = { showCurrencyPicker = true },
+                            BookBadgePill(
+                                book = state.activeBook,
+                                onClick = { showBookManager = true },
                             )
                         }
                     },
@@ -317,12 +342,12 @@ fun HomeScreen(
         categorySection(
             keyPrefix = "expense",
             title = "支出",
-            amountText = state.displayMoney(state.homeExpenseTotalCny),
+            amountText = state.bookMoney(state.homeExpenseTotalCny),
             amountColor = theme.expense,
             expanded = expenseExpanded,
             rows = expenseRows,
             horizontalPadding = spacing.screenHorizontal,
-            formatAmount = { state.displayPlainMoney(it) },
+            formatAmount = { state.bookPlainMoney(it) },
             onToggle = { expenseExpanded = !expenseExpanded },
             onClick = { total ->
                 onOpenEntry(
@@ -333,17 +358,27 @@ fun HomeScreen(
                     ),
                 )
             },
+            onLongClick = { category ->
+                categoryManagerType = category.txType
+                categoryManagerEditId = category.id
+                showCategoryManager = true
+            },
+            onManageCategories = {
+                categoryManagerType = TxType.EXPENSE
+                categoryManagerEditId = null
+                showCategoryManager = true
+            },
         )
 
         categorySection(
             keyPrefix = "income",
             title = "收入",
-            amountText = state.displayMoney(state.homeIncomeTotalCny),
+            amountText = state.bookMoney(state.homeIncomeTotalCny),
             amountColor = theme.income,
             expanded = incomeExpanded,
             rows = incomeRows,
             horizontalPadding = spacing.screenHorizontal,
-            formatAmount = { state.displayPlainMoney(it) },
+            formatAmount = { state.bookPlainMoney(it) },
             onToggle = { incomeExpanded = !incomeExpanded },
             onClick = { total ->
                 onOpenEntry(
@@ -353,6 +388,16 @@ fun HomeScreen(
                         presetDate = state.homeAnchorDate,
                     ),
                 )
+            },
+            onLongClick = { category ->
+                categoryManagerType = category.txType
+                categoryManagerEditId = category.id
+                showCategoryManager = true
+            },
+            onManageCategories = {
+                categoryManagerType = TxType.INCOME
+                categoryManagerEditId = null
+                showCategoryManager = true
             },
         )
 
@@ -365,14 +410,33 @@ fun HomeScreen(
         }
     }
 
-    if (showCurrencyPicker) {
-        CurrencyPickerDialog(
+    if (showBookManager) {
+        BookManagerSheet(
             state = state,
-            onDismiss = { showCurrencyPicker = false },
-            onSelect = { code ->
-                onSetDisplayCurrency(code)
-                showCurrencyPicker = false
+            onDismiss = { showBookManager = false },
+            onSelectBook = onSelectBook,
+            onCreateBook = onCreateBook,
+            onRenameBook = onRenameBook,
+            onReorderBooks = onReorderBooks,
+            onDeleteBook = onDeleteBook,
+        )
+    }
+
+    if (showCategoryManager) {
+        CategoryManagerSheet(
+            state = state,
+            onDismiss = {
+                showCategoryManager = false
+                categoryManagerEditId = null
             },
+            onSaveCategory = onSaveCategory,
+            onReorderCategories = onReorderCategories,
+            onDeleteCategory = onDeleteCategory,
+            onRestoreDefaultCategories = onRestoreDefaultCategories,
+            onSaveSubcategory = onSaveSubcategory,
+            onReorderSubcategories = onReorderSubcategories,
+            onDeleteSubcategory = onDeleteSubcategory,
+            initialEditCategoryId = categoryManagerEditId,
         )
     }
 }
@@ -413,7 +477,7 @@ private fun PeriodOverviewCard(state: MainUiState, modifier: Modifier = Modifier
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = state.displayMoney(balance, signed = true),
+                    text = state.bookMoney(balance, signed = true),
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = balanceColor,
@@ -469,7 +533,7 @@ private fun PeriodOverviewCard(state: MainUiState, modifier: Modifier = Modifier
             FlowMetricItem(
                 dotColor = theme.expense,
                 label = "${periodName}支出",
-                value = state.displayMoney(expense),
+                value = state.bookMoney(expense),
                 valueColor = theme.inkPrimary,
                 modifier = Modifier.weight(1f),
             )
@@ -483,7 +547,7 @@ private fun PeriodOverviewCard(state: MainUiState, modifier: Modifier = Modifier
             FlowMetricItem(
                 dotColor = theme.income,
                 label = "${periodName}收入",
-                value = state.displayMoney(income),
+                value = state.bookMoney(income),
                 valueColor = theme.inkPrimary,
                 modifier = Modifier.weight(1f),
             )
@@ -522,17 +586,24 @@ private fun FlowMetricItem(
     }
 }
 
+private data class HomeGridCell(
+    val total: CategoryPeriodTotal?,
+    val manageType: TxType?,
+)
+
 private fun LazyListScope.categorySection(
     keyPrefix: String,
     title: String,
     amountText: String,
     amountColor: Color,
     expanded: Boolean,
-    rows: List<List<CategoryPeriodTotal>>,
+    rows: List<List<HomeGridCell>>,
     horizontalPadding: androidx.compose.ui.unit.Dp,
     formatAmount: (Double) -> String,
     onToggle: () -> Unit,
     onClick: (CategoryPeriodTotal) -> Unit,
+    onLongClick: (Category) -> Unit,
+    onManageCategories: () -> Unit,
 ) {
     item(key = "$keyPrefix-section-header") {
         CategorySectionHeader(
@@ -552,7 +623,10 @@ private fun LazyListScope.categorySection(
         } else {
             items(
                 items = rows,
-                key = { rowItems -> "$keyPrefix-row-${rowItems.first().category.id}" },
+                key = { rowItems ->
+                    val first = rowItems.first()
+                    "$keyPrefix-row-${first.total?.category?.id ?: "manage-${first.manageType}"}"
+                },
                 contentType = { "$keyPrefix-category-row" },
             ) { rowItems ->
                 CategoryCardRow(
@@ -560,6 +634,8 @@ private fun LazyListScope.categorySection(
                     horizontalPadding = horizontalPadding,
                     formatAmount = formatAmount,
                     onClick = onClick,
+                    onLongClick = onLongClick,
+                    onManageCategories = onManageCategories,
                 )
             }
         }
@@ -624,10 +700,12 @@ private fun CategorySectionHeader(
 
 @Composable
 private fun CategoryCardRow(
-    rowItems: List<CategoryPeriodTotal>,
+    rowItems: List<HomeGridCell>,
     horizontalPadding: androidx.compose.ui.unit.Dp,
     formatAmount: (Double) -> String,
     onClick: (CategoryPeriodTotal) -> Unit,
+    onLongClick: (Category) -> Unit,
+    onManageCategories: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -635,15 +713,84 @@ private fun CategoryCardRow(
             .padding(horizontal = horizontalPadding, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        rowItems.forEach { total ->
-            CategoryGridCard(
-                total = total,
-                displayAmount = formatAmount(total.amountCny),
-                modifier = Modifier.weight(1f),
-                onClick = { onClick(total) },
-            )
+        rowItems.forEach { cell ->
+            val total = cell.total
+            if (total != null) {
+                CategoryGridCard(
+                    total = total,
+                    displayAmount = formatAmount(total.amountCny),
+                    modifier = Modifier.weight(1f),
+                    onClick = { onClick(total) },
+                    onLongClick = { onLongClick(total.category) },
+                )
+            } else {
+                ManageCategoryCard(
+                    txType = cell.manageType ?: TxType.EXPENSE,
+                    modifier = Modifier.weight(1f),
+                    onClick = onManageCategories,
+                )
+            }
         }
         repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+    }
+}
+
+/** 分类网格末尾的「管理分类」卡片。 */
+@Composable
+private fun ManageCategoryCard(
+    txType: TxType,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val theme = LocalLedgerTheme.current
+    val surfaceColor = if (theme.isDark) theme.surfaceElevated else theme.surface
+    Surface(
+        modifier = modifier
+            .height(104.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.30f)),
+        shadowElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(theme.barBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "管理分类",
+                    tint = theme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "管理分类",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = theme.primary,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (txType == TxType.EXPENSE) "支出分类" else "收入分类",
+                style = MaterialTheme.typography.labelSmall,
+                color = theme.textMuted,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -654,6 +801,7 @@ private fun CategoryGridCard(
     displayAmount: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
 ) {
     val theme = LocalLedgerTheme.current
     val category = total.category
@@ -670,7 +818,7 @@ private fun CategoryGridCard(
         modifier = modifier
             .height(104.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(16.dp),
         color = surfaceColor,
         border = BorderStroke(if (hasAmount) 1.dp else 0.75.dp, borderColor),

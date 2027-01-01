@@ -308,6 +308,10 @@ public final class Repository {
         try db.assignAssetsToStrategyGroup(assetKeys: assetKeys, groupId: groupId)
     }
 
+    public func moveAssetToStrategyGroup(assetKey: String, targetGroupId: String, orderedKeys: [String]) throws {
+        try db.moveAssetToStrategyGroup(assetKey: assetKey, targetGroupId: targetGroupId, orderedKeys: orderedKeys)
+    }
+
     private func strategyGroupsByID() -> [String: StrategyGroup] {
         let groups = (try? db.fetchStrategyGroups()) ?? []
         var map = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })

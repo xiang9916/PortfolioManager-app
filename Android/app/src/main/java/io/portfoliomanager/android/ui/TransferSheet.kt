@@ -66,22 +66,35 @@ fun TransferSheet(
     state: MainUiState,
     onDismiss: () -> Unit,
     onSave: (LedgerTransaction, (Boolean) -> Unit) -> Unit,
+    existing: LedgerTransaction? = null,
+    onDelete: ((LedgerTransaction) -> Unit)? = null,
 ) {
     val theme = LocalLedgerTheme.current
-    val accounts = state.activeAccounts
-    var fromId by remember {
-        mutableStateOf(accounts.firstOrNull { it.type != AccountType.CREDIT }?.id ?: accounts.firstOrNull()?.id)
+    val accounts = state.snapshot.accounts.filter { it.deletedAt == null }
+    var fromId by remember(existing?.id) {
+        mutableStateOf(
+            existing?.accountId
+                ?: accounts.firstOrNull { it.type != AccountType.CREDIT }?.id
+                ?: accounts.firstOrNull()?.id,
+        )
     }
-    var toId by remember {
-        mutableStateOf(accounts.firstOrNull { it.id != fromId }?.id)
+    var toId by remember(existing?.id) {
+        mutableStateOf(existing?.toAccountId ?: accounts.firstOrNull { it.id != fromId }?.id)
     }
     var pickingSlot by remember { mutableStateOf<TransferPickerSlot?>(null) }
-    var amountText by remember { mutableStateOf("") }
-    var toAmountText by remember { mutableStateOf("") }
-    var dateText by remember { mutableStateOf(state.todayDate.ifBlank { LocalDate.now().toString() }) }
-    var note by remember { mutableStateOf("") }
+    var amountText by remember(existing?.id) {
+        mutableStateOf(existing?.amount?.let(::plainNumber) ?: "")
+    }
+    var toAmountText by remember(existing?.id) {
+        mutableStateOf(existing?.toAmount?.let(::plainNumber) ?: "")
+    }
+    var dateText by remember(existing?.id) {
+        mutableStateOf(existing?.date ?: state.todayDate.ifBlank { LocalDate.now().toString() })
+    }
+    var note by remember(existing?.id) { mutableStateOf(existing?.note ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     val fromAccount = accounts.firstOrNull { it.id == fromId }
     val toAccount = accounts.firstOrNull { it.id == toId }
@@ -143,9 +156,10 @@ fun TransferSheet(
             toCurrency = to.currency.trim().uppercase(Locale.ROOT)
         }
         val nowMillis = System.currentTimeMillis()
+        val base = existing
         val tx = LedgerTransaction(
-            id = 0L,
-            uuid = UUID.randomUUID().toString(),
+            id = base?.id ?: 0L,
+            uuid = base?.uuid?.ifBlank { null } ?: UUID.randomUUID().toString(),
             txType = TxType.TRANSFER,
             accountId = from.id,
             toAccountId = to.id,
@@ -155,9 +169,16 @@ fun TransferSheet(
             toAmount = toAmount,
             toCurrency = toCurrency,
             date = date,
-            timestampMillis = timestampForDate(date, nowMillis),
+            timestampMillis = if (base != null && base.date == date) {
+                base.timestampMillis
+            } else {
+                timestampForDate(date, nowMillis)
+            },
             note = note.trim(),
+            tags = base?.tags ?: emptyList(),
             updatedAt = nowMillis,
+            bookId = null,
+            accountAmount = null,
         )
         error = null
         saving = true
@@ -197,7 +218,7 @@ fun TransferSheet(
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "账户转账",
+                                text = if (existing == null) "账户转账" else "编辑转账",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = theme.inkPrimary,
@@ -317,6 +338,13 @@ fun TransferSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (existing != null && onDelete != null) {
+                            SecondaryActionButton(
+                                text = "删除",
+                                onClick = { confirmDelete = true },
+                                contentColor = theme.expense,
+                            )
+                        }
                         SecondaryActionButton(
                             text = "取消",
                             onClick = onDismiss,
@@ -333,6 +361,19 @@ fun TransferSheet(
                 }
             }
         }
+    }
+
+    if (confirmDelete && existing != null) {
+        ConfirmDialog(
+            title = "删除这笔转账？",
+            message = "删除后两个资金账户的余额将按转账前状态重新计算，且无法在界面中恢复。",
+            onConfirm = {
+                confirmDelete = false
+                onDelete?.invoke(existing)
+                onDismiss()
+            },
+            onDismiss = { confirmDelete = false },
+        )
     }
 
     pickingSlot?.let { slot ->

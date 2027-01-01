@@ -805,6 +805,35 @@ public final class Database {
         }
     }
 
+    /// 拖动排序 + 跨策略分组归组：单个事务内校验目标分组、更新资产归属，并按全局顺序重写 sort_order。
+    /// 只动 assets 表，绝不修改 daily_nav_snapshots 历史快照。
+    public func moveAssetToStrategyGroup(assetKey: String, targetGroupId: String, orderedKeys: [String]) throws {
+        try inTransaction {
+            let exists: Bool
+            if targetGroupId == StrategyGroup.defaultId {
+                exists = true
+            } else {
+                exists = try strategyGroupExists(id: targetGroupId)
+            }
+            guard exists else {
+                throw DatabaseError.exec("unknown strategy group: \(targetGroupId)")
+            }
+            let groupStmt = try prepared("UPDATE assets SET strategy_group_id = ? WHERE key = ?")
+            defer { sqlite3_finalize(groupStmt) }
+            bindText(groupStmt, 1, targetGroupId)
+            bindText(groupStmt, 2, assetKey)
+            try stepAndReset(groupStmt)
+
+            let orderStmt = try prepared("UPDATE assets SET sort_order = ? WHERE key = ?")
+            defer { sqlite3_finalize(orderStmt) }
+            for (index, key) in orderedKeys.enumerated() {
+                sqlite3_bind_double(orderStmt, 1, Double(index))
+                bindText(orderStmt, 2, key)
+                try stepAndReset(orderStmt)
+            }
+        }
+    }
+
     /// 幂等：把空值 / 指向不存在分组的 assets.strategy_group_id 归回默认分组。
     public func normalizeStrategyGroupAssignments() throws {
         try ensureDefaultStrategyGroupInTransaction()

@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import io.portfoliomanager.android.domain.DefaultCatalog
 import io.portfoliomanager.android.domain.LEDGER_SCHEMA_VERSION
+import io.portfoliomanager.android.domain.LedgerBook
 import java.time.LocalDate
 import java.util.UUID
 
@@ -28,6 +29,7 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 3) migrateToV3(db)
         if (oldVersion < 4) migrateToV4(db)
         if (oldVersion < 5) migrateToV5(db)
+        if (oldVersion < 6) LedgerSchemaMigrator.migrateToV6(db)
     }
 
     /** v4 -> v5：历史日线 prices 与每日净值快照表；幂等可重复执行。 */
@@ -97,6 +99,15 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
             "INSERT OR IGNORE INTO strategy_groups(id, name, icon, sort_order, is_default) " +
                 "VALUES ('default', '默认分组', 'folder', 999999, 1)",
         )
+        val defaultBookValues = ContentValues().apply {
+            put("uuid", LedgerBook.DEFAULT_UUID)
+            put("name", LedgerBook.DEFAULT_NAME)
+            put("currency", LedgerBook.DEFAULT_CURRENCY)
+            put("sort_order", 0)
+            put("updated_at", now)
+            putNull("deleted_at")
+        }
+        val defaultBookId = db.insertOrThrow("ledger_books", null, defaultBookValues)
         for (preset in DefaultCatalog.categories) {
             val values = ContentValues().apply {
                 put("uuid", UUID.randomUUID().toString())
@@ -109,8 +120,20 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 put("is_preset", 1)
                 put("updated_at", now)
                 putNull("deleted_at")
+                put("book_id", defaultBookId)
             }
-            db.insertOrThrow("ledger_categories", null, values)
+            val categoryId = db.insertOrThrow("ledger_categories", null, values)
+            DefaultCatalog.subcategoriesFor(preset.name).forEachIndexed { index, subName ->
+                val subValues = ContentValues().apply {
+                    put("uuid", UUID.randomUUID().toString())
+                    put("category_id", categoryId)
+                    put("name", subName)
+                    put("sort_order", index)
+                    put("updated_at", now)
+                    putNull("deleted_at")
+                }
+                db.insertOrThrow("ledger_subcategories", null, subValues)
+            }
         }
 
         DefaultCatalog.accountTemplates.forEachIndexed { index, presetAccount ->
@@ -155,11 +178,16 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("value", LEDGER_SCHEMA_VERSION.toString())
         }
         db.insertOrThrow("sync_meta", null, schemaValues)
+        val activeBookValues = ContentValues().apply {
+            put("key", "active_book_id")
+            put("value", defaultBookId.toString())
+        }
+        db.insertOrThrow("sync_meta", null, activeBookValues)
     }
 
     companion object {
         const val DB_NAME: String = "portfolio_ledger.db"
-        const val DB_VERSION: Int = 5
+        const val DB_VERSION: Int = 6
         const val DATABASE_NAME: String = DB_NAME
         const val DATABASE_VERSION: Int = DB_VERSION
 
@@ -302,7 +330,8 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 is_preset INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0,
-                deleted_at INTEGER
+                deleted_at INTEGER,
+                book_id INTEGER NOT NULL DEFAULT 1
             )
             """.trimIndent(),
             """
@@ -325,11 +354,16 @@ class LedgerDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 linked_asset_key TEXT,
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 deleted_at INTEGER,
+                book_id INTEGER,
+                account_amount REAL,
                 FOREIGN KEY(account_id) REFERENCES ledger_accounts(id),
                 FOREIGN KEY(to_account_id) REFERENCES ledger_accounts(id),
                 FOREIGN KEY(category_id) REFERENCES ledger_categories(id)
             )
             """.trimIndent(),
+            LedgerSchemaMigrator.LEDGER_BOOKS_TABLE,
+            LedgerSchemaMigrator.LEDGER_SUBCATEGORIES_TABLE,
+            LedgerSchemaMigrator.LEDGER_SUBCATEGORIES_INDEX,
             """
             CREATE TABLE IF NOT EXISTS sync_meta (
                 key TEXT PRIMARY KEY,

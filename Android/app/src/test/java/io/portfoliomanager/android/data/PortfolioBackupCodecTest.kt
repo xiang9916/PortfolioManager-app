@@ -12,12 +12,14 @@ import io.portfoliomanager.android.domain.FinancialPeriod
 import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.IncomePeriod
+import io.portfoliomanager.android.domain.LedgerBook
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.QuarterlyReport
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.Snapshot
 import io.portfoliomanager.android.domain.StrategyGroup
+import io.portfoliomanager.android.domain.Subcategory
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
 import org.junit.Assert.assertEquals
@@ -65,7 +67,7 @@ class PortfolioBackupCodecTest {
             categoryId = 1, amount = 12.5, currency = "CNY", toAmount = null, toCurrency = null,
             date = "2026-03-01", timestampMillis = 1772323200000L, note = "虚构, \"备注\"\n换行",
             tags = listOf("虚构标签", "alpha"), linkedAssetKey = "MOCKUS", updatedAt = 1000L, deletedAt = null,
-            subcategory = "午餐",
+            subcategory = "午餐", bookId = 1L, accountAmount = 12.5,
         ),
         LedgerTransaction(
             id = 2, uuid = "tx-uuid-2", txType = TxType.TRANSFER, accountId = 1, toAccountId = 2,
@@ -129,14 +131,26 @@ class PortfolioBackupCodecTest {
             DividendFetchMeta(assetKey = "999001", status = DividendFetchStatus.UNAVAILABLE, source = null, fetchedAt = "2026-03-31 10:00:00"),
         ),
         ledgerExtension = LedgerExtension(
-            ledgerSchemaVersion = 1,
+            ledgerSchemaVersion = 2,
             syncMeta = SyncMeta(
-                deviceId = "device-uuid-fictional", lastSyncAt = 5000L, schemaVersion = 1,
-                themeId = "sakura_teal",
+                deviceId = "device-uuid-fictional", lastSyncAt = 5000L, schemaVersion = 2,
+                themeId = "sakura_teal", activeBookId = 1L,
             ),
             accounts = sampleAccounts(),
             categories = sampleCategories(),
             transactions = sampleTransactions(),
+            books = listOf(
+                LedgerBook(
+                    id = 1L, uuid = LedgerBook.DEFAULT_UUID, name = LedgerBook.DEFAULT_NAME,
+                    currency = "CNY", sortOrder = 0, updatedAt = 1000L,
+                ),
+            ),
+            subcategories = listOf(
+                Subcategory(
+                    id = 1L, uuid = "subcategory-uuid-1", categoryId = 1L, name = "午餐",
+                    sortOrder = 0, updatedAt = 1000L,
+                ),
+            ),
         ),
     )
 
@@ -225,11 +239,14 @@ class PortfolioBackupCodecTest {
         val root = SimpleJson.parse(PortfolioBackupCodec.encode(fullBundle())).obj()!!
         val extension = root.obj("ledger_extension")!!
         assertEquals(
-            setOf("ledger_schema_version", "sync_meta", "accounts", "categories", "transactions"),
+            setOf(
+                "ledger_schema_version", "sync_meta", "books", "subcategories",
+                "accounts", "categories", "transactions",
+            ),
             extension.entries.keys,
         )
         assertEquals(
-            setOf("device_id", "last_sync_at", "schema_version", "theme_id"),
+            setOf("device_id", "last_sync_at", "schema_version", "theme_id", "ui_density", "active_book_id"),
             extension.obj("sync_meta")!!.entries.keys,
         )
         assertEquals("sakura_teal", extension.obj("sync_meta")!!.str("theme_id"))
@@ -244,7 +261,7 @@ class PortfolioBackupCodecTest {
         assertEquals(
             setOf(
                 "id", "uuid", "name", "tx_type", "icon_key", "color_hex", "sort_order",
-                "is_preset", "updated_at", "deleted_at", "card_bg_hex",
+                "is_preset", "updated_at", "deleted_at", "card_bg_hex", "book_id", "book_uuid",
             ),
             extension.arr("categories")!!.items[0].obj()!!.entries.keys,
         )
@@ -253,7 +270,7 @@ class PortfolioBackupCodecTest {
                 "id", "uuid", "tx_type", "account_id", "to_account_id", "category_id",
                 "amount", "currency", "to_amount", "to_currency", "date", "timestamp_millis",
                 "note", "tags", "linked_asset_key", "updated_at", "deleted_at",
-                "subcategory",
+                "subcategory", "book_id", "book_uuid", "account_amount",
             ),
             extension.arr("transactions")!!.items[0].obj()!!.entries.keys,
         )
@@ -356,6 +373,115 @@ class PortfolioBackupCodecTest {
         assertNull(tx.subcategory)
         assertEquals(12.5, tx.amount, 1e-9)
         assertEquals("classic_yellow", extension.syncMeta.themeId)
+        // v1 旧备份自动补全默认账本、归属与二级分类种子。
+        assertEquals(2, extension.ledgerSchemaVersion)
+        val defaultBook = extension.books.single()
+        assertEquals(LedgerBook.DEFAULT_UUID, defaultBook.uuid)
+        assertEquals("CNY", defaultBook.currency)
+        assertEquals(defaultBook.id, extension.syncMeta.activeBookId)
+        assertEquals(defaultBook.id, category.bookId)
+        assertEquals(defaultBook.id, tx.bookId)
+    }
+
+    @Test
+    fun v2BooksSubcategoriesAccountAmountAndActiveBookRoundTrip() {
+        val original = fullBundle()
+        val decoded = PortfolioBackupCodec.decode(PortfolioBackupCodec.encode(original))
+        val extension = decoded.ledgerExtension!!
+        assertEquals(original.ledgerExtension!!.books, extension.books)
+        assertEquals(original.ledgerExtension!!.subcategories, extension.subcategories)
+        assertEquals(1L, extension.syncMeta.activeBookId)
+        val expense = extension.transactions.first { it.txType == TxType.EXPENSE }
+        assertEquals(1L, expense.bookId)
+        assertEquals(12.5, expense.accountAmount!!, 1e-9)
+        assertNull(extension.transactions.first { it.txType == TxType.TRANSFER }.bookId)
+        assertEquals(1L, extension.categories.first().bookId)
+    }
+
+    @Test
+    fun legacyV1BackupSplitsForeignCurrencyIntoOwnBookAndPreservesSubcategory() {
+        val legacy = LedgerExtension(
+            ledgerSchemaVersion = 1,
+            syncMeta = SyncMeta(deviceId = "legacy-device", schemaVersion = 1),
+            accounts = listOf(
+                Account(id = 1, uuid = "legacy-acc", name = "虚构账户", type = AccountType.CASH, currency = "CNY"),
+            ),
+            categories = listOf(
+                Category(
+                    id = 10, uuid = "legacy-cat", name = "餐饮", txType = TxType.EXPENSE,
+                    iconKey = "restaurant", colorHex = "#FECC5A", sortOrder = 0,
+                    isPreset = true, updatedAt = 10L,
+                ),
+            ),
+            transactions = listOf(
+                LedgerTransaction(
+                    id = 20, uuid = "legacy-cny", txType = TxType.EXPENSE, accountId = 1,
+                    categoryId = 10, amount = 20.0, currency = "CNY", date = "2026-03-01",
+                    timestampMillis = 100L, subcategory = "早餐",
+                ),
+                LedgerTransaction(
+                    id = 21, uuid = "legacy-hkd", txType = TxType.EXPENSE, accountId = 1,
+                    categoryId = 10, amount = 30.0, currency = "HKD", date = "2026-03-02",
+                    timestampMillis = 200L, subcategory = "境外餐",
+                ),
+                LedgerTransaction(
+                    id = 22, uuid = "legacy-transfer", txType = TxType.TRANSFER, accountId = 1,
+                    toAccountId = null, amount = 5.0, currency = "CNY", date = "2026-03-03",
+                    timestampMillis = 300L,
+                ),
+            ),
+        )
+        val encoded = PortfolioBackupCodec.encode(
+            PortfolioBackupBundle(ledgerExtension = legacy),
+        )
+        val decoded = PortfolioBackupCodec.decode(encoded).ledgerExtension!!
+        assertEquals(2, decoded.ledgerSchemaVersion)
+        val defaultBook = decoded.books.single { it.uuid == LedgerBook.DEFAULT_UUID }
+        val hkdBook = decoded.books.single { it.uuid == "book-migrated-HKD" }
+        assertEquals("港币账本", hkdBook.name)
+        assertEquals("HKD", hkdBook.currency)
+        assertEquals(defaultBook.id, decoded.syncMeta.activeBookId)
+        assertEquals(defaultBook.id, decoded.categories.first { it.uuid == "legacy-cat" }.bookId)
+        val hkdCategory = decoded.categories.single { it.bookId == hkdBook.id && it.name == "餐饮" }
+        assertTrue(hkdCategory.id != 10L)
+        val cnyTx = decoded.transactions.single { it.uuid == "legacy-cny" }
+        val hkdTx = decoded.transactions.single { it.uuid == "legacy-hkd" }
+        assertEquals(defaultBook.id, cnyTx.bookId)
+        assertEquals(hkdBook.id, hkdTx.bookId)
+        assertEquals(hkdCategory.id, hkdTx.categoryId)
+        assertNull(decoded.transactions.single { it.uuid == "legacy-transfer" }.bookId)
+        val defaultSubs = decoded.subcategories.filter { it.categoryId == 10L }.map { it.name }
+        assertTrue("早餐" in defaultSubs)
+        assertTrue("境外餐" in defaultSubs)
+        assertTrue("午餐" in defaultSubs)
+        val hkdSubs = decoded.subcategories.filter { it.categoryId == hkdCategory.id }.map { it.name }
+        assertTrue("境外餐" in hkdSubs)
+    }
+
+    @Test
+    fun invalidAccountAmountInBackupDecodesToNull() {
+        val json = """
+            {
+              "schema_version": 12,
+              "ledger_extension": {
+                "ledger_schema_version": 2,
+                "sync_meta": {"device_id":"虚构设备","schema_version":2,"active_book_id":1},
+                "books": [
+                  {"id":1,"uuid":"book-default-cny","name":"日常账本","currency":"CNY","sort_order":0,"updated_at":1,"deleted_at":null}
+                ],
+                "categories": [],
+                "transactions": [
+                  {"id":1,"uuid":"tx-zero","tx_type":"EXPENSE","account_id":1,"amount":10.0,"currency":"CNY","date":"2026-03-01","account_amount":0.0},
+                  {"id":2,"uuid":"tx-negative","tx_type":"EXPENSE","account_id":1,"amount":10.0,"currency":"CNY","date":"2026-03-02","account_amount":-5.5},
+                  {"id":3,"uuid":"tx-valid","tx_type":"EXPENSE","account_id":1,"amount":10.0,"currency":"CNY","date":"2026-03-03","account_amount":7.25}
+                ]
+              }
+            }
+        """.trimIndent()
+        val extension = PortfolioBackupCodec.decode(json).ledgerExtension!!
+        assertNull(extension.transactions.single { it.uuid == "tx-zero" }.accountAmount)
+        assertNull(extension.transactions.single { it.uuid == "tx-negative" }.accountAmount)
+        assertEquals(7.25, extension.transactions.single { it.uuid == "tx-valid" }.accountAmount!!, 1e-9)
     }
 
     private fun assertIllegalArgument(block: () -> Unit) {

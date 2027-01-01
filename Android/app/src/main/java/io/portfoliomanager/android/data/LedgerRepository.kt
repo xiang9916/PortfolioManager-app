@@ -13,6 +13,7 @@ import io.portfoliomanager.android.domain.AssetMarket
 import io.portfoliomanager.android.domain.Category
 import io.portfoliomanager.android.domain.DailyNavSnapshot
 import io.portfoliomanager.android.domain.DailyNavSnapshotEngine
+import io.portfoliomanager.android.domain.DefaultCatalog
 import io.portfoliomanager.android.domain.DividendFetchMeta
 import io.portfoliomanager.android.domain.DividendFetchStatus
 import io.portfoliomanager.android.domain.DividendRecord
@@ -22,6 +23,7 @@ import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.IncomePeriod
 import io.portfoliomanager.android.domain.LEDGER_SCHEMA_VERSION
+import io.portfoliomanager.android.domain.LedgerBook
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.PricePoint
@@ -29,6 +31,7 @@ import io.portfoliomanager.android.domain.QuarterlyReport
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.Snapshot
 import io.portfoliomanager.android.domain.StrategyGroup
+import io.portfoliomanager.android.domain.Subcategory
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.domain.UiDensity
@@ -50,6 +53,8 @@ data class AppSnapshot(
     val syncMeta: SyncMeta,
     val strategyGroups: List<StrategyGroup> = emptyList(),
     val dailyNavSnapshots: List<DailyNavSnapshot> = emptyList(),
+    val books: List<LedgerBook> = emptyList(),
+    val subcategories: List<Subcategory> = emptyList(),
 )
 
 /** 兼容旧称：账本快照即 AppSnapshot。 */
@@ -136,6 +141,8 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             syncMeta = syncMeta,
             strategyGroups = readStrategyGroups(db),
             dailyNavSnapshots = readDailyNavSnapshots(db),
+            books = readBooks(db),
+            subcategories = readSubcategories(db),
         )
     }
 
@@ -197,9 +204,12 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
     @Synchronized
     override fun upsertCategory(category: Category): Long {
         val db = helper.writableDatabase
-        val existingByUuid = findIdBy(db, "ledger_categories", "uuid", category.uuid)
-        val existingById = if (category.id > 0) findIdBy(db, "ledger_categories", "id", category.id) else null
-        val values = categoryValues(category)
+        val resolved = category.copy(
+            bookId = category.bookId.takeIf { it > 0L && bookExists(db, it) } ?: resolveActiveBookId(db, null),
+        )
+        val existingByUuid = findIdBy(db, "ledger_categories", "uuid", resolved.uuid)
+        val existingById = if (resolved.id > 0) findIdBy(db, "ledger_categories", "id", resolved.id) else null
+        val values = categoryValues(resolved)
         return when {
             existingByUuid != null -> {
                 db.update("ledger_categories", values, "id = ?", arrayOf(existingByUuid.toString()))
@@ -210,7 +220,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
                 existingById
             }
             else -> {
-                if (category.id > 0) values.put("id", category.id)
+                if (resolved.id > 0) values.put("id", resolved.id)
                 db.insertOrThrow("ledger_categories", null, values)
             }
         }
@@ -219,9 +229,15 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
     @Synchronized
     override fun addOrUpdateTransaction(transaction: LedgerTransaction): Long {
         val db = helper.writableDatabase
-        val existingByUuid = findIdBy(db, "ledger_transactions", "uuid", transaction.uuid)
-        val existingById = if (transaction.id > 0) findIdBy(db, "ledger_transactions", "id", transaction.id) else null
-        val values = transactionValues(transaction)
+        val normalized = when (transaction.txType) {
+            TxType.TRANSFER -> transaction.copy(bookId = null, accountAmount = null)
+            TxType.EXPENSE, TxType.INCOME -> transaction.copy(
+                bookId = resolveActiveBookId(db, transaction.bookId),
+            )
+        }
+        val existingByUuid = findIdBy(db, "ledger_transactions", "uuid", normalized.uuid)
+        val existingById = if (normalized.id > 0) findIdBy(db, "ledger_transactions", "id", normalized.id) else null
+        val values = transactionValues(normalized)
         return when {
             existingByUuid != null -> {
                 db.update("ledger_transactions", values, "id = ?", arrayOf(existingByUuid.toString()))
@@ -232,7 +248,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
                 existingById
             }
             else -> {
-                if (transaction.id > 0) values.put("id", transaction.id)
+                if (normalized.id > 0) values.put("id", normalized.id)
                 db.insertOrThrow("ledger_transactions", null, values)
             }
         }
@@ -560,6 +576,457 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         }
     }
 
+    // ---- 多币种独立账本 ----
+
+    @Synchronized
+    override fun createBook(name: String, currency: String, copyCategoriesFromBookId: Long?): LedgerBook {
+        val trimmedName = name.trim()
+        val code = currency.trim().uppercase(Locale.ROOT)
+        require(trimmedName.isNotEmpty()) { "账本名称不能为空" }
+        require(code.isNotEmpty()) { "账本币种不能为空" }
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val now = System.currentTimeMillis()
+            if (copyCategoriesFromBookId != null && !bookExists(db, copyCategoriesFromBookId)) {
+                throw IllegalArgumentException("账本不存在: $copyCategoriesFromBookId")
+            }
+            val nextSort = nextBookSortOrder(db)
+            val uuid = UUID.randomUUID().toString()
+            val values = ContentValues().apply {
+                put("uuid", uuid)
+                put("name", trimmedName)
+                put("currency", code)
+                put("sort_order", nextSort)
+                put("updated_at", now)
+                putNull("deleted_at")
+            }
+            val bookId = db.insertOrThrow("ledger_books", null, values)
+            if (copyCategoriesFromBookId != null) {
+                copyBookCategories(db, copyCategoriesFromBookId, bookId, now)
+            } else {
+                seedPresetCategoriesForBook(db, bookId, now)
+            }
+            db.setTransactionSuccessful()
+            return LedgerBook(
+                id = bookId,
+                uuid = uuid,
+                name = trimmedName,
+                currency = code,
+                sortOrder = nextSort,
+                updatedAt = now,
+                deletedAt = null,
+            )
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun renameBook(bookId: Long, newName: String) {
+        val trimmed = newName.trim()
+        require(trimmed.isNotEmpty()) { "账本名称不能为空" }
+        val db = helper.writableDatabase
+        val updated = db.update(
+            "ledger_books",
+            ContentValues().apply {
+                put("name", trimmed)
+                put("updated_at", System.currentTimeMillis())
+            },
+            "id = ? AND deleted_at IS NULL",
+            arrayOf(bookId.toString()),
+        )
+        require(updated > 0) { "账本不存在: $bookId" }
+    }
+
+    @Synchronized
+    override fun reorderBooks(orderedBookIds: List<Long>) {
+        val ids = orderedBookIds.distinct()
+        if (ids.isEmpty()) return
+        val db = helper.writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            ids.forEachIndexed { index, id ->
+                db.update(
+                    "ledger_books",
+                    ContentValues().apply {
+                        put("sort_order", index)
+                        put("updated_at", now)
+                    },
+                    "id = ?",
+                    arrayOf(id.toString()),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun deleteBook(bookId: Long) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val activeCount = countRows(
+                db, "SELECT COUNT(*) FROM ledger_books WHERE deleted_at IS NULL",
+            )
+            if (activeCount <= 1) throw IllegalStateException("至少保留一个账本")
+            val bookExistsActive = db.rawQuery(
+                "SELECT 1 FROM ledger_books WHERE id = ? AND deleted_at IS NULL LIMIT 1",
+                arrayOf(bookId.toString()),
+            ).use { it.moveToFirst() }
+            require(bookExistsActive) { "账本不存在: $bookId" }
+            val now = System.currentTimeMillis()
+            db.update(
+                "ledger_books",
+                ContentValues().apply {
+                    put("deleted_at", now)
+                    put("updated_at", now)
+                },
+                "id = ?",
+                arrayOf(bookId.toString()),
+            )
+            // 单事务软删除该账本全部收支流水（绝不触碰转账与资金账户）。
+            db.update(
+                "ledger_transactions",
+                ContentValues().apply {
+                    put("deleted_at", now)
+                    put("updated_at", now)
+                },
+                "book_id = ? AND tx_type IN ('EXPENSE', 'INCOME') AND deleted_at IS NULL",
+                arrayOf(bookId.toString()),
+            )
+            val categoryIds = ArrayList<Long>()
+            db.rawQuery(
+                "SELECT id FROM ledger_categories WHERE book_id = ?",
+                arrayOf(bookId.toString()),
+            ).use { cursor ->
+                while (cursor.moveToNext()) categoryIds += cursor.getLong(0)
+            }
+            for (catId in categoryIds) {
+                db.update(
+                    "ledger_subcategories",
+                    ContentValues().apply {
+                        put("deleted_at", now)
+                        put("updated_at", now)
+                    },
+                    "category_id = ? AND deleted_at IS NULL",
+                    arrayOf(catId.toString()),
+                )
+            }
+            db.update(
+                "ledger_categories",
+                ContentValues().apply {
+                    put("deleted_at", now)
+                    put("updated_at", now)
+                },
+                "book_id = ? AND deleted_at IS NULL",
+                arrayOf(bookId.toString()),
+            )
+            val activeBookId = readRawActiveBookId(db)
+            if (activeBookId == null || activeBookId == bookId) {
+                val next = db.rawQuery(
+                    "SELECT id FROM ledger_books WHERE deleted_at IS NULL ORDER BY sort_order ASC, id ASC LIMIT 1",
+                    null,
+                ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+                if (next != null) writeSyncMetaKey(db, "active_book_id", next.toString())
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun setActiveBookId(bookId: Long) {
+        val db = helper.writableDatabase
+        val exists = db.rawQuery(
+            "SELECT 1 FROM ledger_books WHERE id = ? AND deleted_at IS NULL LIMIT 1",
+            arrayOf(bookId.toString()),
+        ).use { it.moveToFirst() }
+        require(exists) { "账本不存在: $bookId" }
+        writeSyncMetaKey(db, "active_book_id", bookId.toString())
+    }
+
+    // ---- 一级 / 二级分类管理 ----
+
+    @Synchronized
+    override fun reorderCategories(bookId: Long, txType: TxType, orderedCategoryIds: List<Long>) {
+        val ids = orderedCategoryIds.distinct()
+        if (ids.isEmpty()) return
+        val db = helper.writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            ids.forEachIndexed { index, id ->
+                db.update(
+                    "ledger_categories",
+                    ContentValues().apply {
+                        put("sort_order", index)
+                        put("updated_at", now)
+                    },
+                    "id = ? AND book_id = ? AND tx_type = ?",
+                    arrayOf(id.toString(), bookId.toString(), txType.name),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun softDeleteCategory(categoryId: Long) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val row = db.rawQuery(
+                "SELECT book_id, tx_type FROM ledger_categories WHERE id = ? LIMIT 1",
+                arrayOf(categoryId.toString()),
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0) to cursor.getString(1) else null
+            }
+            requireNotNull(row) { "分类不存在: $categoryId" }
+            val (bookId, txTypeName) = row
+            val activeCount = db.rawQuery(
+                "SELECT COUNT(*) FROM ledger_categories " +
+                    "WHERE book_id = ? AND tx_type = ? AND deleted_at IS NULL",
+                arrayOf(bookId.toString(), txTypeName),
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
+            if (activeCount <= 1) throw IllegalStateException("每种类型至少保留一个分类")
+            val now = System.currentTimeMillis()
+            db.update(
+                "ledger_categories",
+                ContentValues().apply {
+                    put("deleted_at", now)
+                    put("updated_at", now)
+                },
+                "id = ?",
+                arrayOf(categoryId.toString()),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun restoreDefaultCategories(bookId: Long, txType: TxType?) {
+        val db = helper.writableDatabase
+        require(bookExists(db, bookId)) { "账本不存在: $bookId" }
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            val presets = DefaultCatalog.categories.filter { txType == null || it.txType == txType }
+            for (preset in presets) {
+                val existing = db.rawQuery(
+                    "SELECT id, deleted_at FROM ledger_categories " +
+                        "WHERE book_id = ? AND tx_type = ? AND TRIM(name) = ? " +
+                        "ORDER BY CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END ASC, id ASC LIMIT 1",
+                    arrayOf(bookId.toString(), preset.txType.name, preset.name),
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getLong(0) to cursor.getLong(1).takeIf { !cursor.isNull(1) } else null
+                }
+                val categoryId: Long
+                if (existing == null) {
+                    val values = ContentValues().apply {
+                        put("uuid", UUID.randomUUID().toString())
+                        put("name", preset.name)
+                        put("tx_type", preset.txType.name)
+                        put("icon_key", preset.iconKey)
+                        put("color_hex", preset.colorHex)
+                        put("card_bg_hex", preset.cardBgHex)
+                        put("sort_order", preset.sortOrder)
+                        put("is_preset", 1)
+                        put("updated_at", now)
+                        putNull("deleted_at")
+                        put("book_id", bookId)
+                    }
+                    categoryId = db.insertOrThrow("ledger_categories", null, values)
+                } else {
+                    categoryId = existing.first
+                    if (existing.second != null) {
+                        db.update(
+                            "ledger_categories",
+                            ContentValues().apply {
+                                put("icon_key", preset.iconKey)
+                                put("color_hex", preset.colorHex)
+                                put("card_bg_hex", preset.cardBgHex)
+                                put("is_preset", 1)
+                                putNull("deleted_at")
+                                put("updated_at", now)
+                            },
+                            "id = ?",
+                            arrayOf(categoryId.toString()),
+                        )
+                    }
+                }
+                val desired = DefaultCatalog.subcategoriesFor(preset.name)
+                if (desired.isEmpty()) continue
+                val existingSubs = HashMap<String, Pair<Long, Long?>>()
+                db.rawQuery(
+                    "SELECT id, name, deleted_at FROM ledger_subcategories WHERE category_id = ?",
+                    arrayOf(categoryId.toString()),
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(1).orEmpty().trim()
+                        val deleted = cursor.getLong(2).takeIf { !cursor.isNull(2) }
+                        existingSubs.putIfAbsent(name, cursor.getLong(0) to deleted)
+                    }
+                }
+                for ((index, subName) in desired.withIndex()) {
+                    val found = existingSubs[subName]
+                    if (found == null) {
+                        val values = ContentValues().apply {
+                            put("uuid", UUID.randomUUID().toString())
+                            put("category_id", categoryId)
+                            put("name", subName)
+                            put("sort_order", index)
+                            put("updated_at", now)
+                            putNull("deleted_at")
+                        }
+                        db.insertOrThrow("ledger_subcategories", null, values)
+                    } else if (found.second != null) {
+                        db.update(
+                            "ledger_subcategories",
+                            ContentValues().apply {
+                                putNull("deleted_at")
+                                put("sort_order", index)
+                                put("updated_at", now)
+                            },
+                            "id = ?",
+                            arrayOf(found.first.toString()),
+                        )
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun upsertSubcategory(subcategory: Subcategory): Long {
+        val trimmed = subcategory.name.trim()
+        require(trimmed.isNotEmpty()) { "二级分类名称不能为空" }
+        val db = helper.writableDatabase
+        val existingByUuid = findIdBy(db, "ledger_subcategories", "uuid", subcategory.uuid)
+        val existingById = if (subcategory.id > 0) {
+            findIdBy(db, "ledger_subcategories", "id", subcategory.id)
+        } else {
+            null
+        }
+        val targetId = existingByUuid ?: existingById
+        val duplicate = db.rawQuery(
+            "SELECT id FROM ledger_subcategories WHERE category_id = ? AND TRIM(name) = ? " +
+                "AND deleted_at IS NULL" + (if (targetId != null) " AND id != ?" else "") + " LIMIT 1",
+            if (targetId != null) {
+                arrayOf(subcategory.categoryId.toString(), trimmed, targetId.toString())
+            } else {
+                arrayOf(subcategory.categoryId.toString(), trimmed)
+            },
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0) else null
+        }
+        if (duplicate != null) throw IllegalArgumentException("同一分类下已存在同名二级分类: $trimmed")
+        val values = ContentValues().apply {
+            put("uuid", subcategory.uuid)
+            put("category_id", subcategory.categoryId)
+            put("name", trimmed)
+            put("sort_order", subcategory.sortOrder)
+            put("updated_at", subcategory.updatedAt)
+            if (subcategory.deletedAt == null) putNull("deleted_at") else put("deleted_at", subcategory.deletedAt)
+        }
+        return when {
+            existingByUuid != null -> {
+                db.update("ledger_subcategories", values, "id = ?", arrayOf(existingByUuid.toString()))
+                existingByUuid
+            }
+            existingById != null -> {
+                db.update("ledger_subcategories", values, "id = ?", arrayOf(existingById.toString()))
+                existingById
+            }
+            else -> {
+                if (subcategory.id > 0) values.put("id", subcategory.id)
+                db.insertOrThrow("ledger_subcategories", null, values)
+            }
+        }
+    }
+
+    @Synchronized
+    override fun reorderSubcategories(categoryId: Long, orderedSubcategoryIds: List<Long>) {
+        val ids = orderedSubcategoryIds.distinct()
+        if (ids.isEmpty()) return
+        val db = helper.writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            ids.forEachIndexed { index, id ->
+                db.update(
+                    "ledger_subcategories",
+                    ContentValues().apply {
+                        put("sort_order", index)
+                        put("updated_at", now)
+                    },
+                    "id = ? AND category_id = ?",
+                    arrayOf(id.toString(), categoryId.toString()),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    override fun softDeleteSubcategory(subcategoryId: Long) {
+        val db = helper.writableDatabase
+        val now = System.currentTimeMillis()
+        db.update(
+            "ledger_subcategories",
+            ContentValues().apply {
+                put("deleted_at", now)
+                put("updated_at", now)
+            },
+            "id = ?",
+            arrayOf(subcategoryId.toString()),
+        )
+    }
+
+    /** 单事务跨策略分组移动资产并重排全表顺序；绝不修改 daily_nav_snapshots。 */
+    @Synchronized
+    override fun moveAssetToStrategyGroup(assetKey: String, targetGroupId: String, orderedAssetKeys: List<String>) {
+        val target = targetGroupId.trim()
+        require(target.isNotEmpty()) { "策略分组 id 不能为空" }
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (target == StrategyGroup.DEFAULT_ID) ensureDefaultStrategyGroup(db)
+            if (!strategyGroupExists(db, target)) throw IllegalArgumentException("未知策略分组: $target")
+            db.update(
+                "assets",
+                ContentValues().apply { put("strategy_group_id", target) },
+                "key = ?",
+                arrayOf(assetKey),
+            )
+            val keys = orderedAssetKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            keys.forEachIndexed { index, key ->
+                db.update(
+                    "assets",
+                    ContentValues().apply { put("sort_order", index.toDouble()) },
+                    "key = ?",
+                    arrayOf(key),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     /** 仅导出双端共有的 7 张投资资产表（不含 Android 账本 / 快照 / 财务季报）。 */
     @Synchronized
     override fun exportAssetOnlyJson(): ByteArray {
@@ -669,6 +1136,8 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
                 accounts = readAccounts(db),
                 categories = readCategories(db),
                 transactions = readTransactions(db),
+                books = readBooks(db),
+                subcategories = readSubcategories(db),
             ),
         )
         return PortfolioBackupCodec.encode(bundle)
@@ -730,12 +1199,14 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             var accountsImported = 0
             var transactionsImported = 0
             val extension = bundle.ledgerExtension
+            var bookIdMap: Map<Long, Long> = emptyMap()
             if (extension != null) {
                 val merged = mergeLedger(db, extension)
-                accountsImported = merged.first
-                transactionsImported = merged.second
+                accountsImported = merged.accountsImported
+                transactionsImported = merged.transactionsImported
+                bookIdMap = merged.bookIdMap
             }
-            updateSyncMetaAfterImport(db, extension, clearLedger)
+            updateSyncMetaAfterImport(db, extension, clearLedger, bookIdMap)
             db.setTransactionSuccessful()
             return JsonImportReport(
                 assetsImported = assets.size,
@@ -810,16 +1281,17 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             }
             val defaultAccount = activeAccounts.firstOrNull { it.id == defaultAccountId }
             val activeCategories = readCategories(db).filter { it.deletedAt == null }
-            val categoryIdsByKey = HashMap<Pair<TxType, String>, Long>()
-            val nextCategorySortOrder = HashMap<TxType, Int>()
+            val categoryIdsByKey = HashMap<Triple<Long, TxType, String>, Long>()
+            val nextCategorySortOrder = HashMap<Pair<Long, TxType>, Int>()
             for (category in activeCategories) {
                 categoryIdsByKey.putIfAbsent(
-                    category.txType to category.name.trim().lowercase(Locale.ROOT),
+                    Triple(category.bookId, category.txType, category.name.trim().lowercase(Locale.ROOT)),
                     category.id,
                 )
+                val sortKey = category.bookId to category.txType
                 val candidateSortOrder = category.sortOrder + 1
-                val currentSortOrder = nextCategorySortOrder[category.txType]
-                nextCategorySortOrder[category.txType] = if (currentSortOrder == null) {
+                val currentSortOrder = nextCategorySortOrder[sortKey]
+                nextCategorySortOrder[sortKey] = if (currentSortOrder == null) {
                     candidateSortOrder
                 } else {
                     maxOf(currentSortOrder, candidateSortOrder)
@@ -837,12 +1309,22 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             var duplicateSkipped = 0
             var invalidSkipped = preview.skippedCount
 
-            fun categoryIdFor(parsed: ParsedCsvTransaction): Long? {
+            fun categoryIdFor(bookId: Long, parsed: ParsedCsvTransaction): Long? {
                 val name = parsed.categoryName.trim()
                 if (name.isEmpty() || parsed.txType == TxType.TRANSFER) return null
-                val lookupKey = parsed.txType to name.lowercase(Locale.ROOT)
+                val lookupKey = Triple(bookId, parsed.txType, name.lowercase(Locale.ROOT))
                 categoryIdsByKey[lookupKey]?.let { return it }
-                val sortOrder = nextCategorySortOrder[parsed.txType] ?: 0
+                val existingId = db.rawQuery(
+                    "SELECT id FROM ledger_categories WHERE book_id = ? AND tx_type = ? " +
+                        "AND TRIM(name) = ? COLLATE NOCASE AND deleted_at IS NULL ORDER BY id ASC LIMIT 1",
+                    arrayOf(bookId.toString(), parsed.txType.name, name),
+                ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+                if (existingId != null) {
+                    categoryIdsByKey[lookupKey] = existingId
+                    return existingId
+                }
+                val sortKey = bookId to parsed.txType
+                val sortOrder = nextCategorySortOrder[sortKey] ?: 0
                 val fresh = Category(
                     id = 0,
                     uuid = UUID.randomUUID().toString(),
@@ -854,10 +1336,12 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
                     isPreset = false,
                     updatedAt = now,
                     deletedAt = null,
+                    bookId = bookId,
                 )
                 val id = db.insertOrThrow("ledger_categories", null, categoryValues(fresh))
                 categoryIdsByKey[lookupKey] = id
-                nextCategorySortOrder[parsed.txType] = sortOrder + 1
+                nextCategorySortOrder[sortKey] = sortOrder + 1
+                registerBookCategories(db, bookId, categoryIdsByKey, nextCategorySortOrder)
                 return id
             }
 
@@ -886,9 +1370,16 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
                         warnings += "未找到转入账户「$toName」，已留空"
                     }
                 }
-                val categoryId = categoryIdFor(parsed)
                 val incomingUuid = parsed.uuid?.trim()?.takeIf { it.isNotEmpty() }
                 val currency = parsed.currency.trim().ifEmpty { "CNY" }
+                val bookId = if (parsed.txType == TxType.TRANSFER) {
+                    null
+                } else {
+                    ensureBookIdForCurrency(db, currency, now).also {
+                        registerBookCategories(db, it, categoryIdsByKey, nextCategorySortOrder)
+                    }
+                }
+                val categoryId = if (bookId != null) categoryIdFor(bookId, parsed) else null
                 val matchKey = CsvTransactionMatchKey(
                     txType = parsed.txType,
                     accountId = account.id,
@@ -932,6 +1423,7 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
                     updatedAt = now,
                     deletedAt = null,
                     subcategory = parsed.subcategory,
+                    bookId = bookId,
                 )
                 db.insertOrThrow("ledger_transactions", null, transactionValues(tx))
                 existingUuids += uuid
@@ -963,8 +1455,19 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
 
     private fun clearLedgerTables(db: SQLiteDatabase) {
         db.delete("ledger_transactions", null, null)
+        db.delete("ledger_subcategories", null, null)
         db.delete("ledger_categories", null, null)
         db.delete("ledger_accounts", null, null)
+        db.delete("ledger_books", null, null)
+        val defaultBookId = LedgerSchemaMigrator.ensureDefaultBook(db)
+        // 清零占位默认账本的 updated_at，保证随后的备份合并能以备份内容覆盖其属性。
+        db.update(
+            "ledger_books",
+            ContentValues().apply { put("updated_at", 0L) },
+            "id = ?",
+            arrayOf(defaultBookId.toString()),
+        )
+        writeSyncMetaKey(db, "active_book_id", defaultBookId.toString())
     }
 
     @Synchronized
@@ -992,16 +1495,53 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             }
             val localCategoriesByUuid = readCategories(db).associateBy { it.uuid }.toMutableMap()
             val categoryIdByUuid = HashMap<String, Long>()
+            val defaultBookId = ensureBookIdForCurrency(db, "CNY", now)
             for (category in parsed.categories) {
                 val existing = localCategoriesByUuid[category.uuid]
+                val normalized = category.copy(
+                    bookId = category.bookId.takeIf { bookExists(db, it) } ?: defaultBookId,
+                )
                 val id = if (existing == null) {
-                    db.insertOrThrow("ledger_categories", null, categoryValues(category))
+                    db.insertOrThrow("ledger_categories", null, categoryValues(normalized))
                 } else {
-                    db.update("ledger_categories", categoryValues(category), "id = ?", arrayOf(existing.id.toString()))
+                    db.update(
+                        "ledger_categories", categoryValues(normalized), "id = ?",
+                        arrayOf(existing.id.toString()),
+                    )
                     existing.id
                 }
                 categoryIdByUuid[category.uuid] = id
-                localCategoriesByUuid[category.uuid] = category.copy(id = id)
+                localCategoriesByUuid[category.uuid] = normalized.copy(id = id)
+            }
+            val categoryIdByBookAndSource = HashMap<Pair<Long, Long>, Long>()
+            fun categoryForBook(bookId: Long, sourceCategoryId: Long?): Long? {
+                if (sourceCategoryId == null) return null
+                val cacheKey = bookId to sourceCategoryId
+                categoryIdByBookAndSource[cacheKey]?.let { return it }
+                val source = readCategories(db).firstOrNull { it.id == sourceCategoryId } ?: return sourceCategoryId
+                val existingId = db.rawQuery(
+                    "SELECT id FROM ledger_categories WHERE book_id = ? AND tx_type = ? " +
+                        "AND TRIM(name) = ? COLLATE NOCASE AND deleted_at IS NULL ORDER BY id ASC LIMIT 1",
+                    arrayOf(bookId.toString(), source.txType.name, source.name),
+                ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+                val resolved = existingId ?: run {
+                    val values = ContentValues().apply {
+                        put("uuid", UUID.randomUUID().toString())
+                        put("name", source.name)
+                        put("tx_type", source.txType.name)
+                        put("icon_key", source.iconKey)
+                        put("color_hex", source.colorHex)
+                        put("card_bg_hex", source.cardBgHex)
+                        put("sort_order", source.sortOrder)
+                        put("is_preset", if (source.isPreset) 1 else 0)
+                        put("updated_at", now)
+                        putNull("deleted_at")
+                        put("book_id", bookId)
+                    }
+                    db.insertOrThrow("ledger_categories", null, values)
+                }
+                categoryIdByBookAndSource[cacheKey] = resolved
+                return resolved
             }
             val activeLocalAccounts = readAccounts(db).filter { it.deletedAt == null }
             val importedDefault = parsed.accounts
@@ -1048,7 +1588,16 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
                     ?: tx.accountNameHint?.trim()?.lowercase(Locale.ROOT)?.let { accountsByName[it] }
                     ?: fallbackAccountId
                 val toAccountId = tx.toAccountUuid?.let { accountIdByUuid[it] }
-                val categoryId = tx.categoryUuid?.let { categoryIdByUuid[it] }
+                val bookId: Long?
+                val categoryId: Long?
+                if (tx.txType == TxType.TRANSFER) {
+                    bookId = null
+                    categoryId = null
+                } else {
+                    val resolvedBookId = ensureBookIdForCurrency(db, tx.currency, now)
+                    bookId = resolvedBookId
+                    categoryId = categoryForBook(resolvedBookId, tx.categoryUuid?.let { categoryIdByUuid[it] })
+                }
                 val ledgerTx = LedgerTransaction(
                     id = 0L,
                     uuid = tx.uuid,
@@ -1068,6 +1617,8 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
                     updatedAt = tx.updatedAt,
                     deletedAt = null,
                     subcategory = tx.subcategory,
+                    bookId = bookId,
+                    accountAmount = null,
                 )
                 db.insertOrThrow("ledger_transactions", null, transactionValues(ledgerTx))
                 when (tx.kind) {
@@ -1094,15 +1645,59 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         }
     }
 
-    private fun mergeLedger(db: SQLiteDatabase, extension: LedgerExtension): Pair<Int, Int> {
+    private data class MergedLedger(
+        val accountsImported: Int,
+        val transactionsImported: Int,
+        val bookIdMap: Map<Long, Long>,
+    )
+
+    private fun mergeLedger(db: SQLiteDatabase, extension: LedgerExtension): MergedLedger {
         val accountIdMap = HashMap<Long, Long>()
         val categoryIdMap = HashMap<Long, Long>()
+        val bookIdMap = HashMap<Long, Long>()
         var accountsImported = 0
         var transactionsImported = 0
         // 单次预载 UUID 索引；事务内每次写入同步更新索引，保持逐行 findLocalByUuid 的可见性。
         val localAccountsByUuid = readAccounts(db).associateBy { it.uuid }.toMutableMap()
         val localCategoriesByUuid = readCategories(db).associateBy { it.uuid }.toMutableMap()
+        val localSubcategoriesByUuid = readSubcategories(db).associateBy { it.uuid }.toMutableMap()
         val localTransactionsByUuid = readTransactions(db).associateBy { it.uuid }.toMutableMap()
+        val localBooksByUuid = readBooks(db).associateBy { it.uuid }.toMutableMap()
+
+        for (book in extension.books) {
+            val existing = localBooksByUuid[book.uuid]
+            if (existing == null) {
+                val newId = db.insertOrThrow("ledger_books", null, bookValues(book))
+                bookIdMap[book.id] = newId
+                localBooksByUuid[book.uuid] = book.copy(id = newId)
+            } else {
+                bookIdMap[book.id] = existing.id
+                if (book.updatedAt >= existing.updatedAt) {
+                    db.update(
+                        "ledger_books", bookValues(book), "id = ?",
+                        arrayOf(existing.id.toString()),
+                    )
+                    localBooksByUuid[book.uuid] = book.copy(id = existing.id)
+                }
+            }
+        }
+        val fallbackBookId = localBooksByUuid[LedgerBook.DEFAULT_UUID]
+            ?.takeIf { it.deletedAt == null }
+            ?.id
+            ?: LedgerSchemaMigrator.ensureDefaultBook(db)
+        val activeLocalBookIds = db.rawQuery(
+            "SELECT id FROM ledger_books WHERE deleted_at IS NULL",
+            null,
+        ).use { cursor ->
+            val ids = HashSet<Long>()
+            while (cursor.moveToNext()) ids += cursor.getLong(0)
+            ids
+        }
+        for (incomingId in bookIdMap.keys.toList()) {
+            if (bookIdMap[incomingId] !in activeLocalBookIds) {
+                bookIdMap[incomingId] = fallbackBookId
+            }
+        }
 
         for (account in extension.accounts) {
             val existing = localAccountsByUuid[account.uuid]
@@ -1126,30 +1721,61 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
 
         for (category in extension.categories) {
             val existing = localCategoriesByUuid[category.uuid]
+            val mappedBookId = bookIdMap[category.bookId]
+                ?: category.bookId.takeIf { bookExists(db, it) }
+                ?: fallbackBookId
+            val resolved = category.copy(bookId = mappedBookId)
             if (existing == null) {
-                val newId = db.insertOrThrow("ledger_categories", null, categoryValues(category))
+                val newId = db.insertOrThrow("ledger_categories", null, categoryValues(resolved))
                 categoryIdMap[category.id] = newId
-                localCategoriesByUuid[category.uuid] = category.copy(id = newId)
+                localCategoriesByUuid[category.uuid] = resolved.copy(id = newId)
             } else {
                 categoryIdMap[category.id] = existing.id
                 if (category.updatedAt >= existing.updatedAt) {
                     db.update(
-                        "ledger_categories", categoryValues(category), "id = ?",
+                        "ledger_categories", categoryValues(resolved), "id = ?",
                         arrayOf(existing.id.toString()),
                     )
-                    localCategoriesByUuid[category.uuid] = category.copy(id = existing.id)
+                    localCategoriesByUuid[category.uuid] = resolved.copy(id = existing.id)
                 }
+            }
+        }
+
+        for (subcategory in extension.subcategories) {
+            val existing = localSubcategoriesByUuid[subcategory.uuid]
+            val mappedCategoryId = categoryIdMap[subcategory.categoryId] ?: subcategory.categoryId
+            val resolved = subcategory.copy(categoryId = mappedCategoryId)
+            if (existing == null) {
+                db.insertOrThrow("ledger_subcategories", null, subcategoryValues(resolved))
+                localSubcategoriesByUuid[subcategory.uuid] = resolved
+            } else if (subcategory.updatedAt >= existing.updatedAt) {
+                db.update(
+                    "ledger_subcategories", subcategoryValues(resolved), "id = ?",
+                    arrayOf(existing.id.toString()),
+                )
+                localSubcategoriesByUuid[subcategory.uuid] = resolved.copy(id = existing.id)
             }
         }
 
         for (transaction in extension.transactions) {
             val existing = localTransactionsByUuid[transaction.uuid]
             if (existing != null && transaction.updatedAt < existing.updatedAt) continue
-            val mapped = transaction.copy(
-                accountId = accountIdMap[transaction.accountId] ?: transaction.accountId,
-                toAccountId = transaction.toAccountId?.let { accountIdMap[it] ?: it },
-                categoryId = transaction.categoryId?.let { categoryIdMap[it] ?: it },
-            )
+            val mapped = if (transaction.txType == TxType.TRANSFER) {
+                transaction.copy(
+                    accountId = accountIdMap[transaction.accountId] ?: transaction.accountId,
+                    toAccountId = transaction.toAccountId?.let { accountIdMap[it] ?: it },
+                    categoryId = transaction.categoryId?.let { categoryIdMap[it] ?: it },
+                    bookId = null,
+                    accountAmount = null,
+                )
+            } else {
+                transaction.copy(
+                    accountId = accountIdMap[transaction.accountId] ?: transaction.accountId,
+                    toAccountId = transaction.toAccountId?.let { accountIdMap[it] ?: it },
+                    categoryId = transaction.categoryId?.let { categoryIdMap[it] ?: it },
+                    bookId = transaction.bookId?.let { bookIdMap[it] } ?: fallbackBookId,
+                )
+            }
             val id = if (existing == null) {
                 db.insertOrThrow("ledger_transactions", null, transactionValues(mapped))
             } else {
@@ -1162,10 +1788,15 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
             localTransactionsByUuid[transaction.uuid] = mapped.copy(id = id)
             transactionsImported++
         }
-        return accountsImported to transactionsImported
+        return MergedLedger(accountsImported, transactionsImported, bookIdMap)
     }
 
-    private fun updateSyncMetaAfterImport(db: SQLiteDatabase, extension: LedgerExtension?, clearLedger: Boolean) {
+    private fun updateSyncMetaAfterImport(
+        db: SQLiteDatabase,
+        extension: LedgerExtension?,
+        clearLedger: Boolean,
+        bookIdMap: Map<Long, Long> = emptyMap(),
+    ) {
         val local = readSyncMeta(db)
         var deviceId = local.deviceId
         var lastSyncAt = local.lastSyncAt
@@ -1184,7 +1815,19 @@ class LedgerRepository(private val helper: LedgerDatabaseHelper) : LedgerStore {
         }
         if (deviceId.isBlank()) deviceId = UUID.randomUUID().toString()
         if (schemaVersion <= 0) schemaVersion = LEDGER_SCHEMA_VERSION
-        writeSyncMeta(db, deviceId, lastSyncAt, schemaVersion, local.themeId, local.uiDensity)
+        val mappedIncomingActive = extension?.syncMeta?.activeBookId
+            ?.let { bookIdMap[it] ?: it }
+            ?.takeIf { activeBookExists(db, it) }
+        val localActive = readRawActiveBookId(db)?.takeIf { activeBookExists(db, it) }
+        val activeBookId = (if (clearLedger) mappedIncomingActive ?: localActive else localActive ?: mappedIncomingActive)
+            ?: db.rawQuery(
+                "SELECT id FROM ledger_books WHERE deleted_at IS NULL ORDER BY sort_order ASC, id ASC LIMIT 1",
+                null,
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+            ?: LedgerSchemaMigrator.ensureDefaultBook(db)
+        writeSyncMeta(
+            db, deviceId, lastSyncAt, schemaVersion, local.themeId, local.uiDensity, activeBookId,
+        )
     }
 
 }
@@ -1276,6 +1919,7 @@ private fun readSyncMeta(db: SQLiteDatabase): SyncMeta {
         schemaVersion = values["schema_version"]?.toIntOrNull() ?: LEDGER_SCHEMA_VERSION,
         themeId = values["theme_id"]?.takeIf { it.isNotBlank() } ?: "classic_yellow",
         uiDensity = values["ui_density"]?.takeIf { it.isNotBlank() } ?: UiDensity.COMPACT.id,
+        activeBookId = values["active_book_id"]?.toLongOrNull(),
     )
 }
 
@@ -1286,6 +1930,7 @@ private fun writeSyncMeta(
     schemaVersion: Int,
     themeId: String,
     uiDensity: String,
+    activeBookId: Long? = null,
 ) {
     fun writeEntry(key: String, value: String) {
         val values = ContentValues().apply {
@@ -1302,6 +1947,11 @@ private fun writeSyncMeta(
         db.delete("sync_meta", "key = ?", arrayOf("last_sync_at"))
     } else {
         writeEntry("last_sync_at", lastSyncAt.toString())
+    }
+    if (activeBookId == null) {
+        db.delete("sync_meta", "key = ?", arrayOf("active_book_id"))
+    } else {
+        writeEntry("active_book_id", activeBookId.toString())
     }
 }
 
@@ -1359,6 +2009,49 @@ private fun readCategories(db: SQLiteDatabase): List<Category> {
                 deletedAt = cursor.getLongOrNull("deleted_at"),
                 cardBgHex = cursor.getStringOrNull("card_bg_hex")
                     ?.takeIf { it.isNotBlank() } ?: "#FFF9EB",
+                bookId = cursor.getLongOrNull("book_id") ?: 1L,
+            )
+        }
+    }
+    return result
+}
+
+private fun readBooks(db: SQLiteDatabase): List<LedgerBook> {
+    val result = ArrayList<LedgerBook>()
+    db.query(
+        "ledger_books", null, null, null, null, null,
+        "sort_order ASC, id ASC",
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            result += LedgerBook(
+                id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                uuid = cursor.getString(cursor.getColumnIndexOrThrow("uuid")),
+                name = cursor.getString(cursor.getColumnIndexOrThrow("name")),
+                currency = cursor.getString(cursor.getColumnIndexOrThrow("currency")),
+                sortOrder = cursor.getInt(cursor.getColumnIndexOrThrow("sort_order")),
+                updatedAt = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at")),
+                deletedAt = cursor.getLongOrNull("deleted_at"),
+            )
+        }
+    }
+    return result
+}
+
+private fun readSubcategories(db: SQLiteDatabase): List<Subcategory> {
+    val result = ArrayList<Subcategory>()
+    db.query(
+        "ledger_subcategories", null, null, null, null, null,
+        "category_id ASC, sort_order ASC, id ASC",
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            result += Subcategory(
+                id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                uuid = cursor.getString(cursor.getColumnIndexOrThrow("uuid")),
+                categoryId = cursor.getLong(cursor.getColumnIndexOrThrow("category_id")),
+                name = cursor.getString(cursor.getColumnIndexOrThrow("name")),
+                sortOrder = cursor.getInt(cursor.getColumnIndexOrThrow("sort_order")),
+                updatedAt = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at")),
+                deletedAt = cursor.getLongOrNull("deleted_at"),
             )
         }
     }
@@ -1394,6 +2087,8 @@ private fun readTransactions(db: SQLiteDatabase): List<LedgerTransaction> {
                 deletedAt = cursor.getLongOrNull("deleted_at"),
                 subcategory = cursor.getStringOrNull("subcategory")
                     ?.takeIf { it.isNotBlank() },
+                bookId = if (txType == TxType.TRANSFER) null else cursor.getLongOrNull("book_id"),
+                accountAmount = if (txType == TxType.TRANSFER) null else cursor.getDoubleOrNull("account_amount"),
             )
         }
     }
@@ -1789,6 +2484,25 @@ private fun categoryValues(category: Category): ContentValues = ContentValues().
     put("updated_at", category.updatedAt)
     if (category.deletedAt == null) putNull("deleted_at") else put("deleted_at", category.deletedAt)
     put("card_bg_hex", category.cardBgHex)
+    put("book_id", category.bookId)
+}
+
+private fun bookValues(book: LedgerBook): ContentValues = ContentValues().apply {
+    put("uuid", book.uuid)
+    put("name", book.name)
+    put("currency", book.currency.trim().uppercase(Locale.ROOT))
+    put("sort_order", book.sortOrder)
+    put("updated_at", book.updatedAt)
+    if (book.deletedAt == null) putNull("deleted_at") else put("deleted_at", book.deletedAt)
+}
+
+private fun subcategoryValues(subcategory: Subcategory): ContentValues = ContentValues().apply {
+    put("uuid", subcategory.uuid)
+    put("category_id", subcategory.categoryId)
+    put("name", subcategory.name)
+    put("sort_order", subcategory.sortOrder)
+    put("updated_at", subcategory.updatedAt)
+    if (subcategory.deletedAt == null) putNull("deleted_at") else put("deleted_at", subcategory.deletedAt)
 }
 
 private fun transactionValues(tx: LedgerTransaction): ContentValues = ContentValues().apply {
@@ -1809,6 +2523,13 @@ private fun transactionValues(tx: LedgerTransaction): ContentValues = ContentVal
     put("updated_at", tx.updatedAt)
     if (tx.deletedAt == null) putNull("deleted_at") else put("deleted_at", tx.deletedAt)
     if (tx.subcategory == null) putNull("subcategory") else put("subcategory", tx.subcategory)
+    if (tx.txType == TxType.TRANSFER) {
+        putNull("book_id")
+        putNull("account_amount")
+    } else {
+        if (tx.bookId == null) putNull("book_id") else put("book_id", tx.bookId)
+        putNullableDouble("account_amount", tx.accountAmount)
+    }
 }
 
 private fun assetValues(asset: Asset): ContentValues = ContentValues().apply {
@@ -1909,4 +2630,211 @@ private fun <T, K> dedupeBy(items: List<T>, key: (T) -> K): List<T> {
     val map = LinkedHashMap<K, T>()
     for (item in items) map[key(item)] = item
     return map.values.toList()
+}
+
+// ---- 多币种账本 / 二级分类 SQLite helpers ----
+
+private fun countRows(db: SQLiteDatabase, query: String): Long =
+    db.rawQuery(query, null).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
+
+private fun bookExists(db: SQLiteDatabase, bookId: Long): Boolean =
+    db.rawQuery(
+        "SELECT 1 FROM ledger_books WHERE id = ? AND deleted_at IS NULL LIMIT 1",
+        arrayOf(bookId.toString()),
+    ).use { cursor -> cursor.moveToFirst() }
+
+private fun activeBookExists(db: SQLiteDatabase, bookId: Long): Boolean =
+    db.rawQuery(
+        "SELECT 1 FROM ledger_books WHERE id = ? AND deleted_at IS NULL LIMIT 1",
+        arrayOf(bookId.toString()),
+    ).use { cursor -> cursor.moveToFirst() }
+
+private fun readRawActiveBookId(db: SQLiteDatabase): Long? =
+    db.rawQuery(
+        "SELECT value FROM sync_meta WHERE key = 'active_book_id' LIMIT 1",
+        null,
+    ).use { cursor ->
+        if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0)?.trim()?.toLongOrNull() else null
+    }
+
+private fun writeSyncMetaKey(db: SQLiteDatabase, key: String, value: String) {
+    val values = ContentValues().apply {
+        put("key", key)
+        put("value", value)
+    }
+    db.insertWithOnConflict("sync_meta", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+}
+
+private fun resolveActiveBookId(db: SQLiteDatabase, requested: Long?): Long {
+    if (requested != null && activeBookExists(db, requested)) return requested
+    readRawActiveBookId(db)?.takeIf { activeBookExists(db, it) }?.let { return it }
+    db.rawQuery(
+        "SELECT id FROM ledger_books WHERE uuid = ? AND deleted_at IS NULL LIMIT 1",
+        arrayOf(LedgerBook.DEFAULT_UUID),
+    ).use { cursor ->
+        if (cursor.moveToFirst()) return cursor.getLong(0)
+    }
+    db.rawQuery(
+        "SELECT id FROM ledger_books WHERE deleted_at IS NULL ORDER BY sort_order ASC, id ASC LIMIT 1",
+        null,
+    ).use { cursor ->
+        if (cursor.moveToFirst()) return cursor.getLong(0)
+    }
+    return LedgerSchemaMigrator.ensureDefaultBook(db)
+}
+
+private fun nextBookSortOrder(db: SQLiteDatabase): Int =
+    db.rawQuery("SELECT COALESCE(MAX(sort_order), -1) FROM ledger_books", null).use { cursor ->
+        if (cursor.moveToFirst()) cursor.getInt(0) + 1 else 0
+    }
+
+private fun currencyBookName(code: String): String {
+    val display = DefaultCatalog.currencies.firstOrNull { it.code == code }?.displayName
+    return if (display != null) "${display}账本" else "${code}账本"
+}
+
+private fun seedPresetCategoriesForBook(db: SQLiteDatabase, bookId: Long, now: Long) {
+    for (preset in DefaultCatalog.categories) {
+        val values = ContentValues().apply {
+            put("uuid", UUID.randomUUID().toString())
+            put("name", preset.name)
+            put("tx_type", preset.txType.name)
+            put("icon_key", preset.iconKey)
+            put("color_hex", preset.colorHex)
+            put("card_bg_hex", preset.cardBgHex)
+            put("sort_order", preset.sortOrder)
+            put("is_preset", 1)
+            put("updated_at", now)
+            putNull("deleted_at")
+            put("book_id", bookId)
+        }
+        val categoryId = db.insertOrThrow("ledger_categories", null, values)
+        DefaultCatalog.subcategoriesFor(preset.name).forEachIndexed { index, subName ->
+            val subValues = ContentValues().apply {
+                put("uuid", UUID.randomUUID().toString())
+                put("category_id", categoryId)
+                put("name", subName)
+                put("sort_order", index)
+                put("updated_at", now)
+                putNull("deleted_at")
+            }
+            db.insertOrThrow("ledger_subcategories", null, subValues)
+        }
+    }
+}
+
+private fun copyBookCategories(db: SQLiteDatabase, sourceBookId: Long, targetBookId: Long, now: Long) {
+    data class SourceCategory(
+        val id: Long,
+        val name: String,
+        val txType: String,
+        val iconKey: String,
+        val colorHex: String,
+        val cardBgHex: String,
+        val sortOrder: Int,
+        val isPreset: Int,
+    )
+
+    val sources = ArrayList<SourceCategory>()
+    db.rawQuery(
+        "SELECT id, name, tx_type, icon_key, color_hex, card_bg_hex, sort_order, is_preset " +
+            "FROM ledger_categories WHERE book_id = ? AND deleted_at IS NULL " +
+            "ORDER BY sort_order ASC, id ASC",
+        arrayOf(sourceBookId.toString()),
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            sources += SourceCategory(
+                id = cursor.getLong(0),
+                name = cursor.getString(1).orEmpty(),
+                txType = cursor.getString(2).orEmpty(),
+                iconKey = cursor.getString(3).orEmpty(),
+                colorHex = cursor.getString(4).orEmpty(),
+                cardBgHex = cursor.getString(5).orEmpty(),
+                sortOrder = cursor.getInt(6),
+                isPreset = cursor.getInt(7),
+            )
+        }
+    }
+    for (source in sources) {
+        val values = ContentValues().apply {
+            put("uuid", UUID.randomUUID().toString())
+            put("name", source.name)
+            put("tx_type", source.txType)
+            put("icon_key", source.iconKey)
+            put("color_hex", source.colorHex)
+            put("card_bg_hex", source.cardBgHex)
+            put("sort_order", source.sortOrder)
+            put("is_preset", source.isPreset)
+            put("updated_at", now)
+            putNull("deleted_at")
+            put("book_id", targetBookId)
+        }
+        val newCategoryId = db.insertOrThrow("ledger_categories", null, values)
+        db.rawQuery(
+            "SELECT name, sort_order FROM ledger_subcategories " +
+                "WHERE category_id = ? AND deleted_at IS NULL ORDER BY sort_order ASC, id ASC",
+            arrayOf(source.id.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val subValues = ContentValues().apply {
+                    put("uuid", UUID.randomUUID().toString())
+                    put("category_id", newCategoryId)
+                    put("name", cursor.getString(0).orEmpty())
+                    put("sort_order", cursor.getInt(1))
+                    put("updated_at", now)
+                    putNull("deleted_at")
+                }
+                db.insertOrThrow("ledger_subcategories", null, subValues)
+            }
+        }
+    }
+}
+
+private fun ensureBookIdForCurrency(db: SQLiteDatabase, currency: String, now: Long): Long {
+    val code = currency.trim().uppercase(Locale.ROOT).ifEmpty { LedgerBook.DEFAULT_CURRENCY }
+    val existing = db.rawQuery(
+        "SELECT id FROM ledger_books WHERE UPPER(TRIM(currency)) = ? AND deleted_at IS NULL " +
+            "ORDER BY sort_order ASC, id ASC LIMIT 1",
+        arrayOf(code),
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+    if (existing != null) return existing
+    val sortOrder = nextBookSortOrder(db)
+    val values = ContentValues().apply {
+        put("uuid", UUID.randomUUID().toString())
+        put("name", currencyBookName(code))
+        put("currency", code)
+        put("sort_order", sortOrder)
+        put("updated_at", now)
+        putNull("deleted_at")
+    }
+    val bookId = db.insertOrThrow("ledger_books", null, values)
+    seedPresetCategoriesForBook(db, bookId, now)
+    return bookId
+}
+
+private fun registerBookCategories(
+    db: SQLiteDatabase,
+    bookId: Long,
+    categoryIdsByKey: MutableMap<Triple<Long, TxType, String>, Long>,
+    nextCategorySortOrder: MutableMap<Pair<Long, TxType>, Int>,
+) {
+    db.rawQuery(
+        "SELECT id, tx_type, name, sort_order FROM ledger_categories " +
+            "WHERE book_id = ? AND deleted_at IS NULL ORDER BY sort_order ASC, id ASC",
+        arrayOf(bookId.toString()),
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            val id = cursor.getLong(0)
+            val rawType = cursor.getString(1).orEmpty()
+            val txType = TxType.entries.firstOrNull { it.name.equals(rawType, ignoreCase = true) }
+                ?: TxType.EXPENSE
+            val name = cursor.getString(2).orEmpty().trim().lowercase(Locale.ROOT)
+            val sortOrder = cursor.getInt(3)
+            categoryIdsByKey.putIfAbsent(Triple(bookId, txType, name), id)
+            val key = bookId to txType
+            val candidate = sortOrder + 1
+            val current = nextCategorySortOrder[key]
+            nextCategorySortOrder[key] = if (current == null) candidate else maxOf(current, candidate)
+        }
+    }
 }

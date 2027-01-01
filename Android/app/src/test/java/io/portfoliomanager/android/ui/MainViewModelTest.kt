@@ -21,15 +21,20 @@ import io.portfoliomanager.android.domain.DefaultCatalog
 import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.HomePeriod
+import io.portfoliomanager.android.domain.LedgerBook
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.Pool
 import io.portfoliomanager.android.domain.Quote
+import io.portfoliomanager.android.domain.StrategyGroup
+import io.portfoliomanager.android.domain.Subcategory
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
 import io.portfoliomanager.android.domain.UiDensity
 import io.portfoliomanager.android.domain.ValuationEngine
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -86,6 +91,7 @@ class MainViewModelTest {
                 currency = "CNY",
                 date = "2031-02-10",
                 timestampMillis = 10L,
+                bookId = 1L,
             ),
             LedgerTransaction(
                 id = 2L,
@@ -97,6 +103,7 @@ class MainViewModelTest {
                 currency = "CNY",
                 date = "2031-02-12",
                 timestampMillis = 20L,
+                bookId = 1L,
             ),
         )
         val asset = Asset(
@@ -130,7 +137,16 @@ class MainViewModelTest {
             holdings = listOf(holding),
             fxRates = fx,
             quotes = listOf(quote),
-            syncMeta = SyncMeta(deviceId = "fixture-device", themeId = "classic_yellow"),
+            syncMeta = SyncMeta(deviceId = "fixture-device", themeId = "classic_yellow", activeBookId = 1L),
+            books = listOf(
+                LedgerBook(
+                    id = 1L,
+                    uuid = LedgerBook.DEFAULT_UUID,
+                    name = LedgerBook.DEFAULT_NAME,
+                    currency = LedgerBook.DEFAULT_CURRENCY,
+                    sortOrder = 0,
+                ),
+            ),
         )
     }
 
@@ -778,6 +794,464 @@ class MainViewModelTest {
         }
     }
 
+    private fun booksSnapshot(): AppSnapshot {
+        val base = sampleSnapshot()
+        val acc2 = Account(
+            id = 2L,
+            uuid = "fixture-account-usd",
+            name = "虚构美元现金",
+            type = AccountType.CASH,
+            currency = "USD",
+            initialBalance = 10.0,
+            sortOrder = 1,
+        )
+        val book2 = LedgerBook(
+            id = 2L,
+            uuid = "fixture-book-usd",
+            name = "虚构美元账本",
+            currency = "USD",
+            sortOrder = 1,
+        )
+        val cat3 = Category(
+            id = 3L,
+            uuid = "fixture-cat-book2-expense",
+            name = "虚构境外餐饮",
+            txType = TxType.EXPENSE,
+            iconKey = "restaurant",
+            colorHex = "#FECC5A",
+            sortOrder = 0,
+            isPreset = true,
+            updatedAt = 1L,
+            cardBgHex = "#FFF6E0",
+            bookId = 2L,
+        )
+        val cat4 = Category(
+            id = 4L,
+            uuid = "fixture-cat-book2-income",
+            name = "虚构境外收入",
+            txType = TxType.INCOME,
+            iconKey = "payments",
+            colorHex = "#5BDAA4",
+            sortOrder = 0,
+            isPreset = true,
+            updatedAt = 1L,
+            cardBgHex = "#E8FAF2",
+            bookId = 2L,
+        )
+        val tx3 = LedgerTransaction(
+            id = 3L,
+            uuid = "fixture-tx-book2-expense",
+            txType = TxType.EXPENSE,
+            accountId = 2L,
+            categoryId = 3L,
+            amount = 5.0,
+            currency = "USD",
+            date = "2031-02-11",
+            timestampMillis = 30L,
+            bookId = 2L,
+        )
+        val tx4 = LedgerTransaction(
+            id = 4L,
+            uuid = "fixture-tx-book2-income",
+            txType = TxType.INCOME,
+            accountId = 2L,
+            categoryId = 4L,
+            amount = 20.0,
+            currency = "USD",
+            date = "2031-02-12",
+            timestampMillis = 40L,
+            bookId = 2L,
+        )
+        val transfer1 = LedgerTransaction(
+            id = 5L,
+            uuid = "fixture-transfer-old",
+            txType = TxType.TRANSFER,
+            accountId = 1L,
+            toAccountId = 2L,
+            amount = 60.0,
+            currency = "CNY",
+            toAmount = 8.5,
+            toCurrency = "USD",
+            date = "2031-02-13",
+            timestampMillis = 50L,
+            bookId = null,
+        )
+        val transfer2 = LedgerTransaction(
+            id = 6L,
+            uuid = "fixture-transfer-new",
+            txType = TxType.TRANSFER,
+            accountId = 1L,
+            toAccountId = 2L,
+            amount = 30.0,
+            currency = "CNY",
+            toAmount = 4.5,
+            toCurrency = "USD",
+            date = "2031-02-14",
+            timestampMillis = 60L,
+            bookId = null,
+        )
+        return base.copy(
+            accounts = base.accounts + acc2,
+            books = listOf(
+                LedgerBook(
+                    id = 1L,
+                    uuid = LedgerBook.DEFAULT_UUID,
+                    name = LedgerBook.DEFAULT_NAME,
+                    currency = "CNY",
+                    sortOrder = 0,
+                ),
+                book2,
+            ),
+            categories = base.categories + cat3 + cat4,
+            transactions = base.transactions + tx3 + tx4 + transfer1 + transfer2,
+            syncMeta = base.syncMeta.copy(activeBookId = 1L),
+        )
+    }
+
+    @Test
+    fun booksDeriveActiveScopedTransactionsCategoryAggregatesAndGlobalTransfers() {
+        val state = MainUiState(
+            snapshot = booksSnapshot(),
+            displayCurrency = "CNY",
+            selectedYearMonth = "2031-02",
+            selectedCalendarDate = "2031-02-12",
+            homePeriod = HomePeriod.MONTH,
+            homeAnchorDate = "2031-02-12",
+            todayDate = "2031-02-12",
+        )
+        assertEquals(listOf(1L, 2L), state.books.map { it.id })
+        assertEquals(1L, state.activeBook.id)
+        assertEquals(listOf(1L, 2L), state.activeBookTransactions.map { it.id })
+        assertEquals(listOf(6L, 5L), state.globalTransfers.map { it.id })
+        assertEquals(listOf(1L, 2L), state.activeBookCategories.map { it.id })
+        assertEquals(80.0, state.monthlyStats.expenseCny, 0.0001)
+        assertEquals(300.0, state.monthlyStats.incomeCny, 0.0001)
+        assertEquals(80.0, state.homeExpenseTotalCny, 0.0001)
+        assertEquals(300.0, state.homeIncomeTotalCny, 0.0001)
+        assertEquals("¥80", state.bookMoney(state.homeExpenseTotalCny))
+        assertEquals(4, state.allCategoriesById.size)
+        // 账户页全局净资产独立于记账账本
+        val beforeNetWorth = state.netWorthSummary.netWorthCny
+        val switched = state.copy(
+            snapshot = state.snapshot.copy(syncMeta = state.snapshot.syncMeta.copy(activeBookId = 2L)),
+        )
+        assertEquals(2L, switched.activeBook.id)
+        assertEquals("USD", switched.activeBook.currency)
+        assertEquals(listOf(3L, 4L), switched.activeBookTransactions.map { it.id })
+        assertEquals(30.0, switched.monthlyStats.expenseCny, 0.0001)
+        assertEquals(120.0, switched.monthlyStats.incomeCny, 0.0001)
+        assertEquals("$5", switched.bookMoney(switched.homeExpenseTotalCny))
+        assertEquals(beforeNetWorth, switched.netWorthSummary.netWorthCny, 0.0001)
+    }
+
+    @Test
+    fun viewModelBookActionsSelectCreateRenameReorderAndDeleteWithGuards() {
+        val store = FakeLedgerStore(booksSnapshot())
+        val viewModel = MainViewModel(store, now = { 42L }, today = { "2031-02-12" })
+        try {
+            awaitUntil { viewModel.state.value.books.size == 2 && !viewModel.state.value.loading }
+            viewModel.setDisplayCurrency("EUR")
+            viewModel.selectBook(2L)
+            awaitUntil { viewModel.state.value.activeBook.id == 2L && !viewModel.state.value.loading }
+            assertEquals("EUR", viewModel.state.value.displayCurrency)
+            assertEquals(listOf(3L, 4L), viewModel.state.value.activeBookTransactions.map { it.id })
+
+            viewModel.renameBook(2L, "虚构改名账本")
+            awaitUntil { viewModel.state.value.activeBook.name == "虚构改名账本" && !viewModel.state.value.loading }
+
+            viewModel.reorderBooks(listOf(2L, 1L))
+            awaitUntil { viewModel.state.value.books.first().id == 2L && !viewModel.state.value.loading }
+            assertEquals(listOf(2L, 1L), viewModel.state.value.books.map { it.id })
+
+            // 新建默认分类账本并自动切换
+            viewModel.createBook("虚构日元账本", "JPY", null)
+            awaitUntil {
+                viewModel.state.value.books.size == 3 &&
+                    viewModel.state.value.activeBook.currency == "JPY" &&
+                    !viewModel.state.value.loading
+            }
+            val jpyBook = viewModel.state.value.activeBook
+            assertEquals("虚构日元账本", jpyBook.name)
+            assertTrue(viewModel.state.value.activeBookCategories.isNotEmpty())
+            assertTrue(viewModel.state.value.activeBookCategories.all { it.bookId == jpyBook.id })
+
+            // 复制指定账本分类
+            viewModel.createBook("虚构复制账本", "HKD", 1L)
+            awaitUntil {
+                viewModel.state.value.books.size == 4 &&
+                    viewModel.state.value.activeBook.name == "虚构复制账本" &&
+                    !viewModel.state.value.loading
+            }
+            assertEquals(
+                listOf("虚构餐饮", "虚构收入"),
+                viewModel.state.value.activeBookCategories.map { it.name },
+            )
+
+            // 删除非最后账本：收支/分类软删、账户与全局转账保留且余额重算
+            val beforeAcc2 = viewModel.state.value.accountBalances.balanceOf(2L) ?: 0.0
+            viewModel.deleteBook(2L)
+            awaitUntil {
+                viewModel.state.value.books.none { it.id == 2L } &&
+                    viewModel.state.value.globalTransfers.size == 2 &&
+                    !viewModel.state.value.loading
+            }
+            assertEquals(3, viewModel.state.value.books.size)
+            assertEquals(2, viewModel.state.value.globalTransfers.size)
+            assertEquals(2, viewModel.state.value.activeAccounts.size)
+            val afterAcc2 = viewModel.state.value.accountBalances.balanceOf(2L) ?: 0.0
+            assertEquals(beforeAcc2 + 5.0 - 20.0, afterAcc2, 0.0001)
+            assertNotNull(viewModel.state.value.allCategoriesById[3L]?.deletedAt)
+
+            // 最后 1 本保护
+            val single = sampleSnapshot()
+            val singleStore = FakeLedgerStore(single)
+            val singleVm = MainViewModel(singleStore, now = { 42L }, today = { "2031-02-12" })
+            try {
+                awaitUntil { singleVm.state.value.books.size == 1 && !singleVm.state.value.loading }
+                singleVm.deleteBook(1L)
+                awaitUntil { singleVm.state.value.errorMessage != null }
+                assertTrue(singleVm.state.value.errorMessage.orEmpty().contains("至少保留一个账本"))
+                assertEquals(1, singleVm.state.value.books.size)
+            } finally {
+                singleVm.close()
+            }
+        } finally {
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun categoryAndSubcategoryManagementPreservesHistoryAndProtectsLastCategory() {
+        val store = FakeLedgerStore(sampleSnapshot())
+        val viewModel = MainViewModel(store, now = { 42L }, today = { "2031-02-12" })
+        try {
+            awaitUntil { viewModel.state.value.activeBookCategories.size == 2 && !viewModel.state.value.loading }
+
+            // 最后 1 个支出分类保护
+            viewModel.deleteCategory(1L)
+            awaitUntil { viewModel.state.value.errorMessage != null }
+            assertTrue(viewModel.state.value.errorMessage.orEmpty().contains("至少保留一个分类"))
+            assertTrue(viewModel.state.value.activeBookCategories.any { it.id == 1L })
+            viewModel.clearError()
+
+            // 新建分类 + 待创建二级分类
+            viewModel.saveCategory(
+                Category(
+                    id = 0L,
+                    uuid = "",
+                    name = "虚构宠物",
+                    txType = TxType.EXPENSE,
+                    iconKey = "favorite",
+                    colorHex = "#FE81AB",
+                    sortOrder = 9,
+                    isPreset = false,
+                    updatedAt = 0L,
+                    cardBgHex = "#FFEDF3",
+                    bookId = 1L,
+                ),
+                listOf(
+                    Subcategory(0L, "", 0L, "狗粮", 0, 0L),
+                    Subcategory(0L, "", 0L, "猫粮", 1, 0L),
+                ),
+            )
+            awaitUntil {
+                viewModel.state.value.activeBookCategories.any { it.name == "虚构宠物" } &&
+                    !viewModel.state.value.loading
+            }
+            val petId = viewModel.state.value.activeBookCategories.first { it.name == "虚构宠物" }.id
+            val petSubs = viewModel.state.value.subcategoriesByCategoryId[petId].orEmpty()
+            assertEquals(listOf("狗粮", "猫粮"), petSubs.map { it.name })
+
+            // 二级分类新增 / 改名 / 排序 / 软删除
+            viewModel.saveSubcategory(petId, "洗澡", null)
+            awaitUntil { (viewModel.state.value.subcategoriesByCategoryId[petId]?.size ?: 0) == 3 }
+            val bath = viewModel.state.value.subcategoriesByCategoryId.getValue(petId).first { it.name == "洗澡" }
+            viewModel.saveSubcategory(petId, "洗护", bath.id)
+            awaitUntil {
+                viewModel.state.value.subcategoriesByCategoryId[petId].orEmpty().any { it.id == bath.id && it.name == "洗护" }
+            }
+            val reorderedSubIds = viewModel.state.value.subcategoriesByCategoryId.getValue(petId).map { it.id }.reversed()
+            viewModel.reorderSubcategories(petId, reorderedSubIds)
+            awaitUntil {
+                viewModel.state.value.subcategoriesByCategoryId.getValue(petId).map { it.id } == reorderedSubIds
+            }
+            viewModel.deleteSubcategory(bath.id)
+            awaitUntil {
+                viewModel.state.value.subcategoriesByCategoryId[petId].orEmpty().none { it.id == bath.id }
+            }
+            assertTrue(viewModel.state.value.snapshot.subcategories.any { it.id == bath.id && it.deletedAt != null })
+
+            // 分类排序
+            val expenseIds = viewModel.state.value.activeBookCategories
+                .filter { it.txType == TxType.EXPENSE }
+                .map { it.id }
+                .reversed()
+            viewModel.reorderCategories(TxType.EXPENSE, expenseIds)
+            awaitUntil {
+                viewModel.state.value.activeBookCategories
+                    .filter { it.txType == TxType.EXPENSE }
+                    .map { it.id } == expenseIds
+            }
+
+            // 软删除分类：历史流水仍完整显示原分类名，allCategoriesById 保留
+            viewModel.deleteCategory(1L)
+            awaitUntil {
+                viewModel.state.value.activeBookCategories.none { it.id == 1L } && !viewModel.state.value.loading
+            }
+            assertEquals("虚构餐饮", viewModel.state.value.allCategoriesById[1L]?.name)
+            assertEquals("虚构餐饮", viewModel.state.value.monthlyStats.expenseByCategory.first().name)
+
+            // 恢复默认分类：补全预设且不删自定义项
+            viewModel.restoreDefaultCategories(TxType.EXPENSE)
+            awaitUntil {
+                viewModel.state.value.activeBookCategories.any { it.isPreset && it.name == "餐饮" } &&
+                    viewModel.state.value.activeBookCategories.any { it.name == "虚构宠物" } &&
+                    !viewModel.state.value.loading
+            }
+            assertTrue(viewModel.state.value.activeBookCategories.any { it.name == "虚构宠物" })
+        } finally {
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun crossCurrencyTransactionLocksBookCurrencyAndSupportsManualAndEditedAccountSettlement() {
+        val base = booksSnapshot()
+        val store = FakeLedgerStore(base)
+        val viewModel = MainViewModel(store, now = { 42L }, today = { "2031-02-12" })
+        try {
+            awaitUntil { viewModel.state.value.activeBook.id == 1L && !viewModel.state.value.loading }
+            val acc2Before = viewModel.state.value.accountBalances.balanceOf(2L) ?: 0.0
+
+            // 传入错误的 bookId/currency 也必须锁定当前账本与账本币种
+            viewModel.saveTransaction(
+                LedgerTransaction(
+                    id = 0L,
+                    uuid = "fixture-new-cross",
+                    txType = TxType.EXPENSE,
+                    accountId = 2L,
+                    categoryId = 1L,
+                    amount = 60.0,
+                    currency = "USD",
+                    date = "2031-02-15",
+                    timestampMillis = 70L,
+                    bookId = 999L,
+                    accountAmount = null,
+                ),
+            )
+            awaitUntil {
+                viewModel.state.value.activeBookTransactions.any { it.uuid == "fixture-new-cross" } &&
+                    !viewModel.state.value.loading
+            }
+            val autoTx = viewModel.state.value.activeBookTransactions.first { it.uuid == "fixture-new-cross" }
+            assertEquals(1L, autoTx.bookId)
+            assertEquals("CNY", autoTx.currency)
+            assertEquals(null, autoTx.accountAmount)
+            val acc2AfterAuto = viewModel.state.value.accountBalances.balanceOf(2L) ?: 0.0
+            assertEquals(acc2Before - 60.0 / 6.0, acc2AfterAuto, 0.0001)
+
+            // 事后手动设置实扣金额
+            viewModel.saveTransaction(autoTx.copy(accountAmount = 12.5))
+            awaitUntil {
+                viewModel.state.value.activeBookTransactions
+                    .firstOrNull { it.id == autoTx.id }?.accountAmount == 12.5
+            }
+            val acc2AfterManual = viewModel.state.value.accountBalances.balanceOf(2L) ?: 0.0
+            assertEquals(acc2Before - 12.5, acc2AfterManual, 0.0001)
+
+            // 非法实扣金额拒绝
+            viewModel.clearError()
+            viewModel.saveTransaction(autoTx.copy(accountAmount = 0.0))
+            awaitUntil { viewModel.state.value.errorMessage != null }
+            assertTrue(viewModel.state.value.errorMessage.orEmpty().contains("实扣/实入"))
+            viewModel.clearError()
+
+            // 转账强制 bookId=null / accountAmount=null，进入全局转账
+            viewModel.saveTransaction(
+                LedgerTransaction(
+                    id = 0L,
+                    uuid = "fixture-new-transfer",
+                    txType = TxType.TRANSFER,
+                    accountId = 1L,
+                    toAccountId = 2L,
+                    amount = 30.0,
+                    currency = "CNY",
+                    toAmount = 5.0,
+                    toCurrency = "USD",
+                    date = "2031-02-16",
+                    timestampMillis = 80L,
+                    bookId = 1L,
+                    accountAmount = 88.0,
+                ),
+            )
+            awaitUntil {
+                viewModel.state.value.globalTransfers.any { it.uuid == "fixture-new-transfer" } &&
+                    !viewModel.state.value.loading
+            }
+            val transfer = viewModel.state.value.globalTransfers.first { it.uuid == "fixture-new-transfer" }
+            assertEquals(null, transfer.bookId)
+            assertEquals(null, transfer.accountAmount)
+            assertFalse(viewModel.state.value.activeBookTransactions.any { it.uuid == "fixture-new-transfer" })
+        } finally {
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun moveAssetToStrategyGroupUpdatesStrategyAndGlobalOrderAtomically() {
+        val base = sampleSnapshot()
+        val secondAsset = Asset(
+            key = "SAMPLEHK",
+            name = "虚构港股示例",
+            ticker = "SAMPLEHK",
+            market = AssetMarket.HK,
+            pool = Pool.OVERSEAS,
+            currency = "HKD",
+        )
+        val secondHolding = Holding(
+            assetKey = "SAMPLEHK",
+            quantity = 2.0,
+            costBasis = 50.0,
+            currency = "HKD",
+            asOfDate = "2031-02-12",
+        )
+        val secondQuote = Quote(
+            symbol = "SAMPLEHK",
+            price = 40.0,
+            currency = "HKD",
+            date = "2031-02-12",
+            source = "fixture",
+        )
+        val customGroup = StrategyGroup(id = "g-fixture", name = "虚构策略", icon = "folder", sortOrder = 1.0)
+        val snapshot = base.copy(
+            assets = base.assets + secondAsset,
+            holdings = base.holdings + secondHolding,
+            quotes = base.quotes + secondQuote,
+            strategyGroups = listOf(StrategyGroup.defaultGroup(), customGroup),
+        )
+        val store = FakeLedgerStore(snapshot)
+        val viewModel = MainViewModel(store, now = { 42L }, today = { "2031-02-12" })
+        try {
+            awaitUntil { viewModel.state.value.portfolioValuation.positions.size == 2 && !viewModel.state.value.loading }
+            viewModel.moveAssetToStrategyGroup("SAMPLEUS", "g-fixture", listOf("SAMPLEHK", "SAMPLEUS"))
+            awaitUntil {
+                viewModel.state.value.portfolioValuation.positions
+                    .firstOrNull { it.assetKey == "SAMPLEUS" }?.strategyGroupId == "g-fixture" &&
+                    !viewModel.state.value.loading
+            }
+            val positions = viewModel.state.value.portfolioValuation.positions
+                .sortedBy { it.sortOrder }
+                .map { it.assetKey }
+            assertEquals(listOf("SAMPLEHK", "SAMPLEUS"), positions)
+            val moved = viewModel.state.value.assetsByKey.getValue("SAMPLEUS")
+            assertEquals("g-fixture", moved.strategyGroupId)
+            assertEquals(1.0, moved.sortOrder ?: -1.0, 0.0)
+            assertEquals(0.0, viewModel.state.value.assetsByKey.getValue("SAMPLEHK").sortOrder ?: -1.0, 0.0)
+        } finally {
+            viewModel.close()
+        }
+    }
+
     private fun awaitUntil(timeoutMillis: Long = 3_000L, condition: () -> Boolean) {
         val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
         while (!condition()) {
@@ -828,9 +1302,6 @@ private class FakeLedgerStore(initial: AppSnapshot) : LedgerStore {
 
     override fun upsertAccount(account: Account): Long = error("unused")
     override fun softDeleteAccount(accountId: Long, deletedAt: Long): Int = error("unused")
-    override fun upsertCategory(category: Category): Long = error("unused")
-    override fun addOrUpdateTransaction(transaction: LedgerTransaction): Long = error("unused")
-    override fun softDeleteTransaction(transactionId: Long, deletedAt: Long): Int = error("unused")
     override fun upsertSecurityHolding(asset: Asset, holding: Holding, quote: Quote?): Long {
         savedHoldingCalls += 1
         lastSavedHolding = Triple(asset, holding, quote)
@@ -875,6 +1346,327 @@ private class FakeLedgerStore(initial: AppSnapshot) : LedgerStore {
         snapshot = current.copy(assets = nextAssets, quotes = nextQuotes, fxRates = nextFxRates)
         return applied
     }
+    override fun setActiveBookId(bookId: Long) {
+        require(snapshot.books.any { it.id == bookId && it.deletedAt == null }) { "账本不存在: $bookId" }
+        snapshot = snapshot.copy(syncMeta = snapshot.syncMeta.copy(activeBookId = bookId))
+    }
+
+    override fun createBook(name: String, currency: String, copyCategoriesFromBookId: Long?): LedgerBook {
+        val now = 42L
+        val newId = (snapshot.books.maxOfOrNull { it.id } ?: 0L) + 1L
+        val sort = (snapshot.books.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val book = LedgerBook(
+            id = newId,
+            uuid = "fixture-book-$newId",
+            name = name.trim(),
+            currency = currency.trim().uppercase(),
+            sortOrder = sort,
+            updatedAt = now,
+        )
+        var nextCatId = (snapshot.categories.maxOfOrNull { it.id } ?: 0L) + 1L
+        var nextSubId = (snapshot.subcategories.maxOfOrNull { it.id } ?: 0L) + 1L
+        val newCategories = mutableListOf<Category>()
+        val newSubs = mutableListOf<Subcategory>()
+        if (copyCategoriesFromBookId != null) {
+            val source = snapshot.categories.filter { it.bookId == copyCategoriesFromBookId && it.deletedAt == null }
+            val idMap = mutableMapOf<Long, Long>()
+            for (cat in source) {
+                val copyId = nextCatId++
+                idMap[cat.id] = copyId
+                newCategories += cat.copy(
+                    id = copyId,
+                    uuid = "fixture-cat-$copyId",
+                    bookId = newId,
+                    updatedAt = now,
+                )
+            }
+            snapshot.subcategories.filter { it.deletedAt == null && it.categoryId in idMap }.forEach { sub ->
+                val copySubId = nextSubId++
+                newSubs += sub.copy(
+                    id = copySubId,
+                    uuid = "fixture-sub-$copySubId",
+                    categoryId = idMap.getValue(sub.categoryId),
+                    updatedAt = now,
+                )
+            }
+            Unit
+        } else {
+            for (preset in DefaultCatalog.categories) {
+                val catId = nextCatId++
+                newCategories += Category(
+                    id = catId,
+                    uuid = "fixture-cat-$catId",
+                    name = preset.name,
+                    txType = preset.txType,
+                    iconKey = preset.iconKey,
+                    colorHex = preset.colorHex,
+                    sortOrder = preset.sortOrder,
+                    isPreset = true,
+                    updatedAt = now,
+                    cardBgHex = preset.cardBgHex,
+                    bookId = newId,
+                )
+                DefaultCatalog.subcategoriesFor(preset.name).forEachIndexed { idx, subName ->
+                    val subId = nextSubId++
+                    newSubs += Subcategory(
+                        id = subId,
+                        uuid = "fixture-sub-$subId",
+                        categoryId = catId,
+                        name = subName,
+                        sortOrder = idx,
+                        updatedAt = now,
+                    )
+                }
+            }
+        }
+        snapshot = snapshot.copy(
+            books = snapshot.books + book,
+            categories = snapshot.categories + newCategories,
+            subcategories = snapshot.subcategories + newSubs,
+        )
+        return book
+    }
+
+    override fun renameBook(bookId: Long, newName: String) {
+        require(snapshot.books.any { it.id == bookId && it.deletedAt == null }) { "账本不存在: $bookId" }
+        snapshot = snapshot.copy(
+            books = snapshot.books.map {
+                if (it.id == bookId) it.copy(name = newName.trim(), updatedAt = 42L) else it
+            },
+        )
+    }
+
+    override fun reorderBooks(orderedBookIds: List<Long>) {
+        val order = orderedBookIds.withIndex().associate { it.value to it.index }
+        snapshot = snapshot.copy(
+            books = snapshot.books.map { book ->
+                order[book.id]?.let { book.copy(sortOrder = it) } ?: book
+            },
+        )
+    }
+
+    override fun deleteBook(bookId: Long) {
+        val active = snapshot.books.filter { it.deletedAt == null }
+        if (active.size <= 1) throw IllegalStateException("至少保留一个账本")
+        require(active.any { it.id == bookId }) { "账本不存在: $bookId" }
+        val now = 42L
+        val remainingBooks = snapshot.books.map {
+            if (it.id == bookId) it.copy(deletedAt = now, updatedAt = now) else it
+        }
+        val removedCategoryIds = snapshot.categories.filter { it.bookId == bookId }.map { it.id }.toSet()
+        val transactions = snapshot.transactions.map { tx ->
+            if (tx.bookId == bookId && tx.txType != TxType.TRANSFER) {
+                tx.copy(deletedAt = now, updatedAt = now)
+            } else {
+                tx
+            }
+        }
+        val categories = snapshot.categories.map { cat ->
+            if (cat.bookId == bookId) cat.copy(deletedAt = now, updatedAt = now) else cat
+        }
+        val subcategories = snapshot.subcategories.map { sub ->
+            if (sub.categoryId in removedCategoryIds) sub.copy(deletedAt = now, updatedAt = now) else sub
+        }
+        val currentActive = snapshot.syncMeta.activeBookId
+        val nextActive = if (currentActive == bookId) {
+            remainingBooks.filter { it.deletedAt == null }.minByOrNull { it.sortOrder }?.id
+        } else {
+            currentActive
+        }
+        snapshot = snapshot.copy(
+            books = remainingBooks,
+            transactions = transactions,
+            categories = categories,
+            subcategories = subcategories,
+            syncMeta = snapshot.syncMeta.copy(activeBookId = nextActive),
+        )
+    }
+
+    override fun reorderCategories(bookId: Long, txType: TxType, orderedCategoryIds: List<Long>) {
+        val order = orderedCategoryIds.withIndex().associate { it.value to it.index }
+        snapshot = snapshot.copy(
+            categories = snapshot.categories.map { cat ->
+                if (cat.bookId == bookId && cat.txType == txType && order.containsKey(cat.id)) {
+                    cat.copy(sortOrder = order.getValue(cat.id), updatedAt = 42L)
+                } else {
+                    cat
+                }
+            },
+        )
+    }
+
+    override fun softDeleteCategory(categoryId: Long) {
+        val target = snapshot.categories.firstOrNull { it.id == categoryId } ?: error("分类不存在: $categoryId")
+        val activeCount = snapshot.categories.count {
+            it.bookId == target.bookId && it.txType == target.txType && it.deletedAt == null
+        }
+        if (activeCount <= 1) throw IllegalStateException("每种类型至少保留一个分类")
+        snapshot = snapshot.copy(
+            categories = snapshot.categories.map {
+                if (it.id == categoryId) it.copy(deletedAt = 42L, updatedAt = 42L) else it
+            },
+        )
+    }
+
+    override fun restoreDefaultCategories(bookId: Long, txType: TxType?) {
+        require(snapshot.books.any { it.id == bookId && it.deletedAt == null }) { "账本不存在: $bookId" }
+        var nextCatId = (snapshot.categories.maxOfOrNull { it.id } ?: 0L) + 1L
+        var nextSubId = (snapshot.subcategories.maxOfOrNull { it.id } ?: 0L) + 1L
+        val cats = snapshot.categories.toMutableList()
+        val subs = snapshot.subcategories.toMutableList()
+        for (preset in DefaultCatalog.categories.filter { txType == null || it.txType == txType }) {
+            val idx = cats.indexOfFirst {
+                it.bookId == bookId && it.txType == preset.txType && it.name.trim() == preset.name
+            }
+            val catId: Long
+            if (idx < 0) {
+                catId = nextCatId++
+                cats += Category(
+                    id = catId,
+                    uuid = "fixture-cat-$catId",
+                    name = preset.name,
+                    txType = preset.txType,
+                    iconKey = preset.iconKey,
+                    colorHex = preset.colorHex,
+                    sortOrder = preset.sortOrder,
+                    isPreset = true,
+                    updatedAt = 42L,
+                    cardBgHex = preset.cardBgHex,
+                    bookId = bookId,
+                )
+            } else {
+                catId = cats[idx].id
+                if (cats[idx].deletedAt != null) {
+                    cats[idx] = cats[idx].copy(deletedAt = null, updatedAt = 42L)
+                }
+            }
+            for ((subIdx, subName) in DefaultCatalog.subcategoriesFor(preset.name).withIndex()) {
+                val existingIdx = subs.indexOfFirst {
+                    it.categoryId == catId && it.name.trim() == subName
+                }
+                if (existingIdx < 0) {
+                    val subId = nextSubId++
+                    subs += Subcategory(
+                        id = subId,
+                        uuid = "fixture-sub-$subId",
+                        categoryId = catId,
+                        name = subName,
+                        sortOrder = subIdx,
+                        updatedAt = 42L,
+                    )
+                } else if (subs[existingIdx].deletedAt != null) {
+                    subs[existingIdx] = subs[existingIdx].copy(deletedAt = null, updatedAt = 42L)
+                }
+            }
+        }
+        snapshot = snapshot.copy(categories = cats, subcategories = subs)
+    }
+
+    override fun upsertCategory(category: Category): Long {
+        val existing = snapshot.categories.firstOrNull {
+            (category.id > 0 && it.id == category.id) ||
+                (category.uuid.isNotBlank() && it.uuid == category.uuid)
+        }
+        val catId = existing?.id ?: ((snapshot.categories.maxOfOrNull { it.id } ?: 0L) + 1L)
+        val saved = category.copy(id = catId)
+        val categories = if (existing != null) {
+            snapshot.categories.map { if (it.id == catId) saved else it }
+        } else {
+            snapshot.categories + saved
+        }
+        snapshot = snapshot.copy(categories = categories)
+        return catId
+    }
+
+    override fun addOrUpdateTransaction(transaction: LedgerTransaction): Long {
+        val existing = snapshot.transactions.firstOrNull {
+            (transaction.id > 0 && it.id == transaction.id) ||
+                (transaction.uuid.isNotBlank() && it.uuid == transaction.uuid)
+        }
+        val txId = existing?.id ?: ((snapshot.transactions.maxOfOrNull { it.id } ?: 0L) + 1L)
+        val saved = transaction.copy(id = txId)
+        val transactions = if (existing != null) {
+            snapshot.transactions.map { if (it.id == txId) saved else it }
+        } else {
+            snapshot.transactions + saved
+        }
+        snapshot = snapshot.copy(transactions = transactions)
+        return txId
+    }
+
+    override fun softDeleteTransaction(transactionId: Long, deletedAt: Long): Int {
+        var changed = 0
+        snapshot = snapshot.copy(
+            transactions = snapshot.transactions.map { tx ->
+                if (tx.id == transactionId && tx.deletedAt == null) {
+                    changed += 1
+                    tx.copy(deletedAt = deletedAt, updatedAt = deletedAt)
+                } else {
+                    tx
+                }
+            },
+        )
+        return changed
+    }
+
+    override fun upsertSubcategory(subcategory: Subcategory): Long {
+        val existing = snapshot.subcategories.firstOrNull {
+            (subcategory.id > 0 && it.id == subcategory.id) ||
+                (subcategory.uuid.isNotBlank() && it.uuid == subcategory.uuid)
+        }
+        val subId = existing?.id ?: ((snapshot.subcategories.maxOfOrNull { it.id } ?: 0L) + 1L)
+        val saved = subcategory.copy(id = subId)
+        val subs = if (existing != null) {
+            snapshot.subcategories.map { if (it.id == subId) saved else it }
+        } else {
+            snapshot.subcategories + saved
+        }
+        snapshot = snapshot.copy(subcategories = subs)
+        return subId
+    }
+
+    override fun reorderSubcategories(categoryId: Long, orderedSubcategoryIds: List<Long>) {
+        val order = orderedSubcategoryIds.withIndex().associate { it.value to it.index }
+        snapshot = snapshot.copy(
+            subcategories = snapshot.subcategories.map { sub ->
+                if (sub.categoryId == categoryId && order.containsKey(sub.id)) {
+                    sub.copy(sortOrder = order.getValue(sub.id), updatedAt = 42L)
+                } else {
+                    sub
+                }
+            },
+        )
+    }
+
+    override fun softDeleteSubcategory(subcategoryId: Long) {
+        snapshot = snapshot.copy(
+            subcategories = snapshot.subcategories.map { sub ->
+                if (sub.id == subcategoryId) sub.copy(deletedAt = 42L, updatedAt = 42L) else sub
+            },
+        )
+    }
+
+    override fun moveAssetToStrategyGroup(assetKey: String, targetGroupId: String, orderedAssetKeys: List<String>) {
+        val target = targetGroupId.trim()
+        require(target == StrategyGroup.DEFAULT_ID || snapshot.strategyGroups.any { it.id == target }) {
+            "未知策略分组: $target"
+        }
+        require(snapshot.assets.any { it.key == assetKey }) { "资产不存在: $assetKey" }
+        val order = orderedAssetKeys.withIndex().associate { it.value to it.index.toDouble() }
+        snapshot = snapshot.copy(
+            assets = snapshot.assets.map { asset ->
+                when {
+                    asset.key == assetKey -> asset.copy(
+                        strategyGroupId = target,
+                        sortOrder = order[asset.key] ?: asset.sortOrder,
+                    )
+                    order.containsKey(asset.key) -> asset.copy(sortOrder = order.getValue(asset.key))
+                    else -> asset
+                }
+            },
+        )
+    }
+
     override fun exportBackupJson(): String = error("unused")
     override fun importBackupJson(jsonText: String, clearPortfolio: Boolean, clearLedger: Boolean): JsonImportReport = error("unused")
     override fun exportTransactionsCsv(): String = error("unused")

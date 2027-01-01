@@ -68,6 +68,36 @@ private fun hasGlyphToken(key: String, vararg tokens: String): Boolean {
     return tokens.any { it in parts }
 }
 
+/** 可视化图标选择器的内置选项：覆盖全部预置分类图标键。 */
+data class CategoryIconOption(
+    val key: String,
+    val label: String,
+    val glyph: CategoryGlyph,
+)
+
+val CategoryIconCatalog: List<CategoryIconOption> = listOf(
+    CategoryIconOption("restaurant", "餐饮", CategoryGlyph.RESTAURANT),
+    CategoryIconOption("directions_car", "交通", CategoryGlyph.BUS),
+    CategoryIconOption("shopping_cart", "购物", CategoryGlyph.SHOPPING),
+    CategoryIconOption("sports_esports", "娱乐", CategoryGlyph.MICROPHONE),
+    CategoryIconOption("medical_services", "医教", CategoryGlyph.MEDKIT),
+    CategoryIconOption("home", "居家", CategoryGlyph.DROPLET),
+    CategoryIconOption("favorite", "人情", CategoryGlyph.HEART),
+    CategoryIconOption("flight", "旅行", CategoryGlyph.PLANE),
+    CategoryIconOption("more_horiz", "其他支出", CategoryGlyph.MORE),
+    CategoryIconOption("payments", "工资", CategoryGlyph.BANK_CARD),
+    CategoryIconOption("card_giftcard", "奖金", CategoryGlyph.MONEY_BAG),
+    CategoryIconOption("work", "兼职", CategoryGlyph.CLOCK),
+    CategoryIconOption("trending_up", "理财/投资", CategoryGlyph.TREND_UP),
+    CategoryIconOption("savings", "储蓄/分红", CategoryGlyph.TREND_UP),
+    CategoryIconOption("receipt_long", "报销/账单", CategoryGlyph.BANK_CARD),
+    CategoryIconOption("add_circle", "其他收入", CategoryGlyph.MORE),
+    CategoryIconOption("wechat", "微信", CategoryGlyph.WECHAT),
+    CategoryIconOption("alipay", "支付宝", CategoryGlyph.ALIPAY),
+    CategoryIconOption("cash", "现金", CategoryGlyph.CASH_BAG),
+    CategoryIconOption("credit_card", "信用卡", CategoryGlyph.CREDIT_CARD),
+)
+
 /** 仅返回显式登记的图标键映射；未登记返回 null（单测据此确认预置分类不依赖猜测或默认分支）。 */
 fun declaredCategoryGlyphFor(iconKey: String?): CategoryGlyph? =
     exactCategoryGlyphs[(iconKey ?: "").trim().lowercase()]

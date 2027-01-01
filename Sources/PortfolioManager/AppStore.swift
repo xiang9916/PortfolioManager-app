@@ -694,6 +694,57 @@ public final class AppStore {
         }
     }
 
+    /// 跨策略分组拖动排序（按策略分组视图）：一次原子操作同时更新归属与全局顺序。
+    public func moveAssetToStrategyGroup(assetKey: String, targetGroupId: String, targetAssetKey: String? = nil) {
+        guard let sourceRow = perspectives.first(where: { $0.assetKey == assetKey }) else { return }
+        guard strategyGroups.contains(where: { $0.id == targetGroupId }) else {
+            errorMessage = "目标策略分组不存在：\(targetGroupId)"
+            return
+        }
+        if assetKey == targetAssetKey, sourceRow.strategyGroupId == targetGroupId { return }
+
+        let drafts = editor.drafts
+        let currentKeys = perspectives.map(\.assetKey)
+        let groupByKey = Dictionary(uniqueKeysWithValues: perspectives.map { ($0.assetKey, $0.strategyGroupId) })
+        let sourceIndex = currentKeys.firstIndex(of: assetKey)
+        let originalTargetIndex = targetAssetKey.flatMap { currentKeys.firstIndex(of: $0) }
+
+        var remaining = currentKeys
+        if let idx = remaining.firstIndex(of: assetKey) {
+            remaining.remove(at: idx)
+        }
+
+        if let targetAssetKey,
+           let targetRow = perspectives.first(where: { $0.assetKey == targetAssetKey }),
+           let destIdx = remaining.firstIndex(of: targetAssetKey) {
+            let sameGroupOriginally = sourceRow.strategyGroupId == targetRow.strategyGroupId
+            if sameGroupOriginally, let si = sourceIndex, let oti = originalTargetIndex, si < oti {
+                remaining.insert(assetKey, at: min(destIdx + 1, remaining.count))
+            } else {
+                remaining.insert(assetKey, at: destIdx)
+            }
+        } else if targetAssetKey == nil {
+            if let lastIdx = remaining.lastIndex(where: { groupByKey[$0] == targetGroupId }) {
+                remaining.insert(assetKey, at: lastIdx + 1)
+            } else {
+                remaining.append(assetKey)
+            }
+        } else if let lastIdx = remaining.lastIndex(where: { groupByKey[$0] == targetGroupId }) {
+            remaining.insert(assetKey, at: lastIdx + 1)
+        } else {
+            remaining.append(assetKey)
+        }
+
+        do {
+            try repository.moveAssetToStrategyGroup(
+                assetKey: assetKey, targetGroupId: targetGroupId, orderedKeys: remaining)
+            loadAll()
+            editor.restore(drafts)
+        } catch {
+            errorMessage = "移动策略分组失败: \(error)"
+        }
+    }
+
     /// Persist drag-to-reorder of the 资产明细 list (module 2).
     /// Rewrites every asset's sort_order to 0..n-1 following the new arrangement.
     public func moveAsset(from source: IndexSet, to destination: Int) {

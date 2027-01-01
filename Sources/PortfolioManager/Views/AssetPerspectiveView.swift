@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 import PortfolioCore
 
 /// 模块2：资产明细 — 单个资产状态 + 数据更新 + 标的增删 + 策略分组 + 实时搜索 + 草稿编辑与改名。
@@ -18,6 +20,9 @@ public struct AssetPerspectiveView: View {
     @State private var showGroupManager = false
     @State private var showStrategyAssign = false
     @State private var collapsedGroups: Set<String> = []
+    @State private var draggingAssetKey: String?
+    @State private var dropHoverTarget: String?
+    @State private var dragMonitorToken: Any?
     @AppStorage("perspective.viewMode") private var viewMode: ViewMode = .byStrategy
 
     private var trimmedSearch: String {
@@ -143,7 +148,11 @@ public struct AssetPerspectiveView: View {
         .sheet(isPresented: $showFxRates) { FxRatesSheet(store: store) }
         .sheet(isPresented: $showGroupManager) { StrategyGroupManagementSheet(store: store) }
         .sheet(isPresented: $showStrategyAssign) { StrategyAssignSheet(store: store) }
-        .onAppear { consumePendingSelection() }
+        .onAppear {
+            consumePendingSelection()
+            installDragMonitor()
+        }
+        .onDisappear { removeDragMonitor() }
         .onChange(of: store.pendingAssetSelection) { _, _ in consumePendingSelection() }
     }
 
@@ -173,48 +182,246 @@ public struct AssetPerspectiveView: View {
                 Section {
                     if isExpanded.wrappedValue {
                         if filteredAssets.isEmpty {
-                            Text("暂无标的，可在「策略配置」或右键标的移入")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
+                            emptyGroupPlaceholder(summary: summary, dropEnabled: !searching)
                         } else {
                             ForEach(filteredAssets) { row in
-                                rowCell(row).tag(row.assetKey)
-                                    .contextMenu { moveGroupMenu(for: row) }
-                            }
-                            .onMove { source, destination in
-                                guard !searching else { return }
-                                store.moveAssetsInGroup(groupId: summary.id, from: source, to: destination)
+                                strategyRow(row, dropEnabled: !searching)
                             }
                         }
                     }
                 } header: {
-                    Button {
-                        isExpanded.wrappedValue.toggle()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: StrategyGroupStyle.symbol(for: summary.icon))
-                                .foregroundStyle(StrategyGroupStyle.color(for: summary.icon))
-                                .font(.caption)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("【\(summary.name)】（\(filteredAssets.count)个资产）")
-                                    .font(.caption).fontWeight(.semibold)
-                                    .foregroundStyle(.primary)
-                                Text(store.hideNumbers
-                                     ? "市值 \(PrivacyStyle.masked) · 占比 \(PrivacyStyle.masked)"
-                                     : "市值 ¥\(money(summary.marketValue)) · 占比 \(pct(summary.weight))")
-                                    .font(.caption2).monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    strategyGroupHeader(summary: summary,
+                                        filteredCount: filteredAssets.count,
+                                        isExpanded: isExpanded,
+                                        dropEnabled: !searching)
                 }
             }
+            if !searching,
+               let defaultSummary = store.strategyGroupSummaries.first(where: { $0.isDefault }),
+               defaultSummary.assetCount == 0,
+               draggingAssetKey != nil {
+                emptyDefaultDropZone
+            }
+        }
+    }
+
+    private func rowDropToken(_ key: String) -> String { "row:\(key)" }
+    private func headerDropToken(_ groupId: String) -> String { "group:\(groupId)" }
+    private func placeholderDropToken(_ groupId: String) -> String { "placeholder:\(groupId)" }
+    private let defaultZoneDropToken = "default-zone"
+
+    private func hoverBinding(_ token: String) -> Binding<Bool> {
+        Binding(
+            get: { dropHoverTarget == token },
+            set: { targeted in
+                if targeted {
+                    dropHoverTarget = token
+                } else if dropHoverTarget == token {
+                    dropHoverTarget = nil
+                }
+            }
+        )
+    }
+
+    private func finishDrag() {
+        draggingAssetKey = nil
+        dropHoverTarget = nil
+    }
+
+    private func installDragMonitor() {
+        guard dragMonitorToken == nil else { return }
+        dragMonitorToken = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .keyDown]) { event in
+            if event.type == .leftMouseUp || (event.type == .keyDown && event.keyCode == 53) {
+                Task { @MainActor in
+                    finishDrag()
+                }
+            }
+            return event
+        }
+    }
+
+    private func removeDragMonitor() {
+        if let token = dragMonitorToken {
+            NSEvent.removeMonitor(token)
+            dragMonitorToken = nil
+        }
+        finishDrag()
+    }
+
+    private func handleDrop(providers: [NSItemProvider],
+                            targetGroupId: String,
+                            targetAssetKey: String?) -> Bool {
+        let fallbackKey = draggingAssetKey
+        // 搜索过滤态下禁止拖放改序/改组，避免过滤视图中的位置与全量排序错位
+        guard trimmedSearch.isEmpty else {
+            finishDrag()
+            return false
+        }
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            finishDrag()
+            return false
+        }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            let dropped = (object as? NSString).map { String($0) } ?? fallbackKey
+            Task { @MainActor in
+                if let dropped {
+                    store.moveAssetToStrategyGroup(
+                        assetKey: dropped,
+                        targetGroupId: targetGroupId,
+                        targetAssetKey: targetAssetKey)
+                }
+                finishDrag()
+            }
+        }
+        return true
+    }
+
+    @ViewBuilder
+    private func strategyRow(_ row: AssetPerspectiveRow, dropEnabled: Bool) -> some View {
+        let token = rowDropToken(row.assetKey)
+        let hovered = dropEnabled && dropHoverTarget == token
+        let base = rowCell(row)
+            .tag(row.assetKey)
+            .contextMenu { moveGroupMenu(for: row) }
+            .contentShape(Rectangle())
+            .background(hovered ? Color.accentColor.opacity(0.12) : Color.clear)
+            .overlay(alignment: .top) {
+                if hovered {
+                    Rectangle()
+                        .fill(Color.accentColor)
+                        .frame(height: 2)
+                }
+            }
+        if dropEnabled {
+            base
+                .onDrag {
+                    draggingAssetKey = row.assetKey
+                    return NSItemProvider(object: row.assetKey as NSString)
+                }
+                .onDrop(of: [UTType.plainText], isTargeted: hoverBinding(token)) { providers in
+                    handleDrop(providers: providers,
+                               targetGroupId: row.strategyGroupId,
+                               targetAssetKey: row.assetKey)
+                }
+        } else {
+            base
+        }
+    }
+
+    @ViewBuilder
+    private func strategyGroupHeader(summary: StrategyGroupSummary,
+                                     filteredCount: Int,
+                                     isExpanded: Binding<Bool>,
+                                     dropEnabled: Bool) -> some View {
+        let token = headerDropToken(summary.id)
+        let hovered = dropEnabled && dropHoverTarget == token
+        let base = VStack(spacing: 0) {
+            Button {
+                isExpanded.wrappedValue.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: StrategyGroupStyle.symbol(for: summary.icon))
+                        .foregroundStyle(StrategyGroupStyle.color(for: summary.icon))
+                        .font(.caption)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("【\(summary.name)】（\(filteredCount)个资产）")
+                            .font(.caption).fontWeight(.semibold)
+                            .foregroundStyle(.primary)
+                        Text(store.hideNumbers
+                             ? "市值 \(PrivacyStyle.masked) · 占比 \(PrivacyStyle.masked)"
+                             : "市值 ¥\(money(summary.marketValue)) · 占比 \(pct(summary.weight))")
+                            .font(.caption2).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .padding(.vertical, 2)
+        .background(hovered ? Color.accentColor.opacity(0.12) : Color.clear)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(hovered ? Color.accentColor : Color.clear, lineWidth: 1.5)
+        )
+        if dropEnabled {
+            base
+                .onDrop(of: [UTType.plainText], isTargeted: hoverBinding(token)) { providers in
+                    handleDrop(providers: providers, targetGroupId: summary.id, targetAssetKey: nil)
+                }
+        } else {
+            base
+        }
+    }
+
+    @ViewBuilder
+    private func emptyGroupPlaceholder(summary: StrategyGroupSummary,
+                                       dropEnabled: Bool = true) -> some View {
+        let token = placeholderDropToken(summary.id)
+        let hovered = dropEnabled && dropHoverTarget == token
+        let base = HStack(spacing: 6) {
+            Image(systemName: "arrow.down.doc")
+            Text("暂无标的，可拖动资产到此归组")
+                .font(.caption)
+        }
+        .foregroundStyle(hovered ? Color.accentColor : .secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.accentColor.opacity(hovered ? 0.14 : 0.0))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(
+                    hovered ? Color.accentColor : Color.secondary.opacity(0.35),
+                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                )
+        )
+        if dropEnabled {
+            base
+                .onDrop(of: [UTType.plainText], isTargeted: hoverBinding(token)) { providers in
+                    handleDrop(providers: providers, targetGroupId: summary.id, targetAssetKey: nil)
+                }
+        } else {
+            base
+        }
+    }
+
+    private var emptyDefaultDropZone: some View {
+        let hovered = dropHoverTarget == defaultZoneDropToken
+        return HStack(spacing: 6) {
+            Image(systemName: "tray.and.arrow.down")
+            Text("拖到此处移入「默认分组」")
+        }
+        .font(.caption)
+        .foregroundStyle(hovered ? Color.accentColor : .secondary)
+        .frame(maxWidth: .infinity, minHeight: 36)
+        .contentShape(Rectangle())
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.accentColor.opacity(hovered ? 0.18 : 0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(
+                    hovered ? Color.accentColor : Color.secondary.opacity(0.5),
+                    style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                )
+        )
+        .padding(.vertical, 4)
+        .onDrop(of: [UTType.plainText], isTargeted: hoverBinding(defaultZoneDropToken)) { providers in
+            handleDrop(providers: providers,
+                       targetGroupId: StrategyGroup.defaultId,
+                       targetAssetKey: nil)
         }
     }
 

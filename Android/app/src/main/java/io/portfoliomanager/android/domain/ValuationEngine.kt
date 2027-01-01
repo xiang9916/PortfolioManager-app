@@ -251,15 +251,25 @@ object ValuationEngine {
             when (tx.txType) {
                 TxType.EXPENSE -> {
                     val account = accountsById[tx.accountId] ?: continue
-                    val converted = fx.convert(tx.amount, tx.currency, account.currency)
-                    recordMissing(account.id, converted.missingFxCurrencies)
-                    adjust(account, -converted.amount)
+                    val explicit = tx.accountAmount?.takeIf { it > 0.0 }
+                    if (explicit != null) {
+                        adjust(account, -explicit)
+                    } else {
+                        val converted = fx.convert(tx.amount, tx.currency, account.currency)
+                        recordMissing(account.id, converted.missingFxCurrencies)
+                        adjust(account, -converted.amount)
+                    }
                 }
                 TxType.INCOME -> {
                     val account = accountsById[tx.accountId] ?: continue
-                    val converted = fx.convert(tx.amount, tx.currency, account.currency)
-                    recordMissing(account.id, converted.missingFxCurrencies)
-                    adjust(account, converted.amount)
+                    val explicit = tx.accountAmount?.takeIf { it > 0.0 }
+                    if (explicit != null) {
+                        adjust(account, explicit)
+                    } else {
+                        val converted = fx.convert(tx.amount, tx.currency, account.currency)
+                        recordMissing(account.id, converted.missingFxCurrencies)
+                        adjust(account, converted.amount)
+                    }
                 }
                 TxType.TRANSFER -> {
                     accountsById[tx.accountId]?.let { from ->
@@ -507,8 +517,9 @@ object ValuationEngine {
         year: Int,
         month: Int,
         fxRates: Map<String, Double>,
+        bookId: Long? = null,
     ): MonthlySummary = monthlySummaryNormalized(
-        transactions, categories, year, month, normalizeFxRates(fxRates),
+        transactions, categories, year, month, normalizeFxRates(fxRates), bookId,
     )
 
     /** 月度统计快速路径：调用方保证 fxRates 已经 [normalizeFxRates]。 */
@@ -518,6 +529,7 @@ object ValuationEngine {
         year: Int,
         month: Int,
         normalizedFxRates: Map<String, Double>,
+        bookId: Long? = null,
     ): MonthlySummary {
         val yearMonth = YearMonth.of(year, month)
         val monthKey = yearMonth.toString()
@@ -540,6 +552,7 @@ object ValuationEngine {
         for (tx in transactions) {
             if (tx.deletedAt != null) continue
             if (tx.txType == TxType.TRANSFER) continue
+            if (bookId != null && tx.bookId != bookId) continue
             if (!tx.date.startsWith(prefix)) continue
             val day = days[tx.date] ?: continue
             val converted = fx.toCny(tx.amount, tx.currency)
@@ -622,8 +635,9 @@ object ValuationEngine {
         categories: List<Category>,
         transactions: List<LedgerTransaction>,
         fxRates: Map<String, Double>,
+        bookId: Long? = null,
     ): List<CategoryPeriodTotal> = computeCategoryTotalsForPeriodNormalized(
-        period, anchorDate, categories, transactions, normalizeFxRates(fxRates),
+        period, anchorDate, categories, transactions, normalizeFxRates(fxRates), bookId,
     )
 
     /** 主页分类汇总快速路径：调用方保证 fxRates 已经 [normalizeFxRates]。 */
@@ -633,6 +647,7 @@ object ValuationEngine {
         categories: List<Category>,
         transactions: List<LedgerTransaction>,
         normalizedFxRates: Map<String, Double>,
+        bookId: Long? = null,
     ): List<CategoryPeriodTotal> {
         val anchor = runCatching { LocalDate.parse(anchorDate.trim()) }.getOrNull()
         val dayKey = anchor?.toString() ?: anchorDate.trim()
@@ -647,6 +662,7 @@ object ValuationEngine {
         val periodTotals = LinkedHashMap<Long, Double>()
         for (tx in transactions) {
             if (tx.deletedAt != null || tx.txType == TxType.TRANSFER) continue
+            if (bookId != null && tx.bookId != bookId) continue
             val categoryId = tx.categoryId ?: continue
             val amountCny = fx.toCny(tx.amount, tx.currency).amount
             if (inPeriod(tx.date)) {

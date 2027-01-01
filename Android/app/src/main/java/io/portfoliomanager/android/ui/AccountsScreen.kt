@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.portfoliomanager.android.data.market.AssetLookupResult
 import io.portfoliomanager.android.domain.Account
@@ -107,6 +108,9 @@ fun AccountsScreen(
     onReorderStrategyGroups: (List<String>) -> Unit = {},
     onAssignAssetsToStrategyGroup: (List<String>, String) -> Unit = { _, _ -> },
     onOpenDailyNavHistory: () -> Unit = {},
+    onMoveAssetToStrategyGroup: (String, String, List<String>) -> Unit = { _, _, _ -> },
+    onDeleteTransaction: (Long) -> Unit = {},
+    onEditTransaction: (LedgerTransaction) -> Unit = {},
 ) {
     val theme = LocalLedgerTheme.current
     val spacing = LocalLedgerSpacing.current
@@ -117,6 +121,9 @@ fun AccountsScreen(
     var quoteEditor by remember { mutableStateOf<QuoteEditorTarget?>(null) }
     var showFxDialog by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
+    var editingTransfer by remember { mutableStateOf<LedgerTransaction?>(null) }
+    var showTransferHistory by remember { mutableStateOf(false) }
+    var historyAccountId by remember { mutableStateOf<Long?>(null) }
     var showGroupManager by remember { mutableStateOf(false) }
     var showStrategyAssign by remember { mutableStateOf(false) }
     var showCreateStrategyGroup by remember { mutableStateOf(false) }
@@ -311,6 +318,58 @@ fun AccountsScreen(
                 )
             }
 
+            item(key = "transfer-history-entry") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { showTransferHistory = true },
+                    shape = RoundedCornerShape(16.dp),
+                    color = theme.surface,
+                    border = BorderStroke(1.dp, theme.hairline),
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(theme.barBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SwapArrowsGlyph(tint = theme.primary, size = 18.dp)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "转账记录",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.inkPrimary,
+                            )
+                            Text(
+                                text = "共 ${state.globalTransfers.size} 笔全局账户间转账 · 点击查看/编辑",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = theme.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = "${state.globalTransfers.size} 笔",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = theme.primary,
+                        )
+                    }
+                }
+            }
+
             if (state.missingFxCurrencies.isNotEmpty()) {
                 item(key = "accounts-fx-warning") {
                     InfoBanner(
@@ -350,6 +409,7 @@ fun AccountsScreen(
                     },
                     onReorderGroupPositions = { keys -> persistGroupAssetOrder(keys) },
                     onReorderAllPositions = onReorderAssets,
+                    onMoveAssetToStrategyGroup = onMoveAssetToStrategyGroup,
                 )
             }
 
@@ -370,7 +430,7 @@ fun AccountsScreen(
                             balancesById = balancesById,
                             masked = masked,
                             isLiability = false,
-                            onClickAccount = { account -> accountEditor = AccountEditorTarget(account) },
+                            onClickAccount = { account -> historyAccountId = account.id },
                             onReorder = { ids ->
                                 persistModuleAccountOrder(ids) {
                                     it.type != AccountType.CREDIT && it.type != AccountType.RECEIVABLE && it.type != AccountType.PAYABLE
@@ -398,7 +458,7 @@ fun AccountsScreen(
                             balancesById = balancesById,
                             masked = masked,
                             isLiability = true,
-                            onClickAccount = { account -> accountEditor = AccountEditorTarget(account) },
+                            onClickAccount = { account -> historyAccountId = account.id },
                             onReorder = { ids ->
                                 persistModuleAccountOrder(ids) { it.type == AccountType.CREDIT }
                             },
@@ -424,7 +484,7 @@ fun AccountsScreen(
                             balancesById = balancesById,
                             masked = masked,
                             isLiability = false,
-                            onClickAccount = { account -> accountEditor = AccountEditorTarget(account) },
+                            onClickAccount = { account -> historyAccountId = account.id },
                             onReorder = { ids ->
                                 persistModuleAccountOrder(ids) { it.type == AccountType.RECEIVABLE }
                             },
@@ -450,7 +510,7 @@ fun AccountsScreen(
                             balancesById = balancesById,
                             masked = masked,
                             isLiability = true,
-                            onClickAccount = { account -> accountEditor = AccountEditorTarget(account) },
+                            onClickAccount = { account -> historyAccountId = account.id },
                             onReorder = { ids ->
                                 persistModuleAccountOrder(ids) { it.type == AccountType.PAYABLE }
                             },
@@ -615,6 +675,55 @@ fun AccountsScreen(
             onDismiss = { showTransfer = false },
             onSave = onTransfer,
         )
+    }
+
+    editingTransfer?.let { tx ->
+        TransferSheet(
+            state = state,
+            existing = tx,
+            onDismiss = { editingTransfer = null },
+            onSave = onTransfer,
+            onDelete = { target ->
+                onDeleteTransaction(target.id)
+                editingTransfer = null
+            },
+        )
+    }
+
+    if (showTransferHistory) {
+        TransferHistorySheet(
+            state = state,
+            onDismiss = { showTransferHistory = false },
+            onEditTransfer = { tx ->
+                showTransferHistory = false
+                editingTransfer = tx
+            },
+            onDeleteTransfer = { tx -> onDeleteTransaction(tx.id) },
+        )
+    }
+
+    historyAccountId?.let { accountId ->
+        val account = state.activeAccounts.firstOrNull { it.id == accountId }
+            ?: state.snapshot.accounts.firstOrNull { it.id == accountId }
+        if (account != null) {
+            AccountFlowHistorySheet(
+                state = state,
+                account = account,
+                onDismiss = { historyAccountId = null },
+                onEditAccount = {
+                    historyAccountId = null
+                    accountEditor = AccountEditorTarget(account)
+                },
+                onEditTransaction = { tx ->
+                    historyAccountId = null
+                    onEditTransaction(tx)
+                },
+                onEditTransfer = { tx ->
+                    historyAccountId = null
+                    editingTransfer = tx
+                },
+            )
+        }
     }
 
     if (showGroupManager) {

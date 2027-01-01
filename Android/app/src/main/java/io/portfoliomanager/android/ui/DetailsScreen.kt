@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import io.portfoliomanager.android.domain.CategoryBreakdown
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.TxType
+import io.portfoliomanager.android.domain.ValuationEngine
 import io.portfoliomanager.android.ui.theme.ChartPalette
 import io.portfoliomanager.android.ui.theme.LedgerDimens
 import io.portfoliomanager.android.ui.theme.LocalLedgerSpacing
@@ -108,16 +109,20 @@ fun DetailsScreen(
     state: MainUiState,
     recordsListState: LazyListState = rememberLazyListState(),
     chartsListState: LazyListState = rememberLazyListState(),
-    onSetDisplayCurrency: (String) -> Unit,
     onShiftMonth: (Long) -> Unit,
     onSelectDate: (String?) -> Unit,
     onSetSearchQuery: (String) -> Unit,
     onSetSubTab: (DetailsSubTab) -> Unit,
     onEditTransaction: (LedgerTransaction) -> Unit,
+    onSelectBook: (Long) -> Unit,
+    onCreateBook: (String, String, Long?) -> Unit,
+    onRenameBook: (Long, String) -> Unit,
+    onReorderBooks: (List<Long>) -> Unit,
+    onDeleteBook: (Long) -> Unit,
 ) {
     val theme = LocalLedgerTheme.current
     val spacing = LocalLedgerSpacing.current
-    var showCurrencyPicker by remember { mutableStateOf(false) }
+    var showBookManager by remember { mutableStateOf(false) }
     var calendarVisible by rememberSaveable { mutableStateOf(true) }
     var searchVisible by rememberSaveable { mutableStateOf(true) }
 
@@ -136,9 +141,9 @@ fun DetailsScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = theme.inkPrimary,
                             )
-                            CurrencyBadgePill(
-                                currencyCode = state.displayCurrency,
-                                onClick = { showCurrencyPicker = true },
+                            BookBadgePill(
+                                book = state.activeBook,
+                                onClick = { showBookManager = true },
                             )
                         }
                     },
@@ -208,14 +213,15 @@ fun DetailsScreen(
         }
     }
 
-    if (showCurrencyPicker) {
-        CurrencyPickerDialog(
+    if (showBookManager) {
+        BookManagerSheet(
             state = state,
-            onDismiss = { showCurrencyPicker = false },
-            onSelect = { code ->
-                onSetDisplayCurrency(code)
-                showCurrencyPicker = false
-            },
+            onDismiss = { showBookManager = false },
+            onSelectBook = onSelectBook,
+            onCreateBook = onCreateBook,
+            onRenameBook = onRenameBook,
+            onReorderBooks = onReorderBooks,
+            onDeleteBook = onDeleteBook,
         )
     }
 }
@@ -255,15 +261,15 @@ private fun RecordsView(
     val month = remember(state.selectedYearMonth) { runCatching { YearMonth.parse(state.selectedYearMonth) }.getOrDefault(YearMonth.now()) }
     val query = state.searchQuery.trim()
     val selectedDate = state.selectedCalendarDate
-    val monthTransactions = remember(state.activeTransactions, state.categoriesById, state.selectedYearMonth, selectedDate, query) {
+    val monthTransactions = remember(state.activeBookTransactions, state.allCategoriesById, state.selectedYearMonth, selectedDate, query) {
         val prefix = "${state.selectedYearMonth}-"
         val lowered = query.lowercase(Locale.ROOT)
-        state.activeTransactions
+        state.activeBookTransactions
             .filter { it.date.startsWith(prefix) }
             .filter { tx -> selectedDate == null || tx.date == selectedDate }
             .filter { tx ->
                 if (query.isEmpty()) return@filter true
-                val category = tx.categoryId?.let { state.categoriesById[it] }
+                val category = tx.categoryId?.let { state.allCategoriesById[it] }
                 listOfNotNull(category?.name, tx.subcategory, tx.note, tx.uuid)
                     .any { it.lowercase(Locale.ROOT).contains(lowered) }
             }
@@ -512,9 +518,11 @@ private fun CalendarCard(
                                 )
                                 val income = daySummary?.incomeCny ?: 0.0
                                 val expense = daySummary?.expenseCny ?: 0.0
+                                val bookCurrency = state.activeBook.currency.uppercase(Locale.ROOT)
+                                val bookPrefix = currencyPrefix(bookCurrency)
                                 if (income > 0.0) {
                                     Text(
-                                        text = "+${formatCompactMoney(income, "CNY").removePrefix("¥")}",
+                                        text = "+${formatCompactMoney(state.convertFromCnyToBook(income), bookCurrency).removePrefix(bookPrefix)}",
                                         fontSize = 9.sp,
                                         lineHeight = 11.sp,
                                         color = theme.income,
@@ -526,7 +534,7 @@ private fun CalendarCard(
                                 }
                                 if (expense > 0.0) {
                                     Text(
-                                        text = "-${formatCompactMoney(expense, "CNY").removePrefix("¥")}",
+                                        text = "-${formatCompactMoney(state.convertFromCnyToBook(expense), bookCurrency).removePrefix(bookPrefix)}",
                                         fontSize = 9.sp,
                                         lineHeight = 11.sp,
                                         color = theme.expense,
@@ -546,9 +554,9 @@ private fun CalendarCard(
         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
         Spacer(Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
-            CalendarFooterItem("本月收入", state.displayMoney(stats.incomeCny), theme.income, Modifier.weight(1f))
-            CalendarFooterItem("本月支出", state.displayMoney(stats.expenseCny), theme.expense, Modifier.weight(1f))
-            CalendarFooterItem("本月结余", state.displayMoney(stats.balanceCny), theme.inkPrimary, Modifier.weight(1f))
+            CalendarFooterItem("本月收入", state.bookMoney(stats.incomeCny), theme.income, Modifier.weight(1f))
+            CalendarFooterItem("本月支出", state.bookMoney(stats.expenseCny), theme.expense, Modifier.weight(1f))
+            CalendarFooterItem("本月结余", state.bookMoney(stats.balanceCny), theme.inkPrimary, Modifier.weight(1f))
         }
     }
 }
@@ -581,11 +589,11 @@ private fun DayHeader(date: String, state: MainUiState) {
             modifier = Modifier.weight(1f),
         )
         if (income > 0.0) {
-            Text("收 ${state.displayMoney(income)}", style = MaterialTheme.typography.labelSmall, color = theme.income, fontWeight = FontWeight.SemiBold)
+            Text("收 ${state.bookMoney(income)}", style = MaterialTheme.typography.labelSmall, color = theme.income, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(8.dp))
         }
         if (expense > 0.0) {
-            Text("支 ${state.displayMoney(expense)}", style = MaterialTheme.typography.labelSmall, color = theme.expense, fontWeight = FontWeight.SemiBold)
+            Text("支 ${state.bookMoney(expense)}", style = MaterialTheme.typography.labelSmall, color = theme.expense, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -619,7 +627,7 @@ private fun TransactionDetailCard(
 @Composable
 private fun TransactionDetailRow(tx: LedgerTransaction, state: MainUiState, onClick: () -> Unit) {
     val theme = LocalLedgerTheme.current
-    val category = tx.categoryId?.let { state.categoriesById[it] }
+    val category = tx.categoryId?.let { state.allCategoriesById[it] }
     val isTransfer = tx.txType == TxType.TRANSFER
     val accent = parseHexColor(category?.colorHex, theme.primary)
     val title = when {
@@ -681,6 +689,22 @@ private fun TransactionDetailRow(tx: LedgerTransaction, state: MainUiState, onCl
             }
             val subtitle = buildString {
                 append(accountName)
+                if (!isTransfer) {
+                    val account = state.accountsById[tx.accountId]
+                    val crossCurrency = account != null &&
+                        !account.currency.equals(tx.currency, ignoreCase = true)
+                    if (crossCurrency) {
+                        val actualAmount = tx.accountAmount ?: ValuationEngine.convert(
+                            tx.amount,
+                            tx.currency,
+                            account!!.currency,
+                            state.fxRates,
+                        ).amount
+                        val actionLabel = if (tx.txType == TxType.EXPENSE) "实扣" else "实入"
+                        append(" · $actionLabel ${formatTrimMoney(actualAmount, account!!.currency)}")
+                        if (tx.accountAmount != null) append("（手动）")
+                    }
+                }
                 if (tx.note.isNotBlank()) append(" · ${tx.note}")
             }
             Text(
@@ -733,7 +757,7 @@ private fun ChartsView(
     var drilldownTarget by remember { mutableStateOf<CategoryDrilldownTarget?>(null) }
 
     val stats = state.monthlyStats
-    val displayCurrency = state.displayCurrency
+    val displayCurrency = state.activeBook.currency.uppercase(Locale.ROOT)
     val normalizedFxRates = state.normalizedFxRates
     val month = remember(state.selectedYearMonth) { runCatching { YearMonth.parse(state.selectedYearMonth) }.getOrDefault(YearMonth.now()) }
     val dailyValues = remember(stats, displayCurrency, trendExpense, normalizedFxRates, month) {
@@ -741,14 +765,14 @@ private fun ChartsView(
             val date = month.atDay(day).toString()
             val summary = stats.daily[date]
             val cny = if (trendExpense) summary?.expenseCny ?: 0.0 else summary?.incomeCny ?: 0.0
-            state.convertFromCny(cny)
+            state.convertFromCnyToBook(cny)
         }
     }
     val breakdown: List<CategoryBreakdown> = remember(stats, categoryExpense) {
         (if (categoryExpense) stats.expenseByCategory else stats.incomeByCategory).filter { it.amountCny > 0.0 }
     }
     val convertedBreakdownAmounts = remember(breakdown, displayCurrency, normalizedFxRates) {
-        breakdown.map { state.convertFromCny(it.amountCny) }
+        breakdown.map { state.convertFromCnyToBook(it.amountCny) }
     }
 
     LaunchedEffect(breakdown.size) {
@@ -1004,8 +1028,8 @@ private fun CategoryDrilldownSheet(
     val theme = LocalLedgerTheme.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val prefix = "${state.selectedYearMonth}-"
-    val txs = remember(state.activeTransactions, prefix, target) {
-        state.activeTransactions
+    val txs = remember(state.activeBookTransactions, prefix, target) {
+        state.activeBookTransactions
             .filter { tx ->
                 tx.date.startsWith(prefix) &&
                     tx.txType == target.txType &&
@@ -1047,7 +1071,7 @@ private fun CategoryDrilldownSheet(
                         color = theme.inkPrimary,
                     )
                     Text(
-                        text = "共 ${txs.size} 笔 · 合计 ${state.displayMoney(totalCny)}（点击单条可编辑）",
+                        text = "共 ${txs.size} 笔 · 合计 ${state.bookMoney(totalCny)}（点击单条可编辑）",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = theme.textMuted,
                     )

@@ -6,6 +6,7 @@ import io.portfoliomanager.android.domain.Asset
 import io.portfoliomanager.android.domain.AssetIdentity
 import io.portfoliomanager.android.domain.Category
 import io.portfoliomanager.android.domain.DailyNavSnapshot
+import io.portfoliomanager.android.domain.DefaultCatalog
 import io.portfoliomanager.android.domain.DividendFetchMeta
 import io.portfoliomanager.android.domain.DividendFetchStatus
 import io.portfoliomanager.android.domain.DividendRecord
@@ -13,15 +14,18 @@ import io.portfoliomanager.android.domain.FinancialPeriod
 import io.portfoliomanager.android.domain.FxRate
 import io.portfoliomanager.android.domain.Holding
 import io.portfoliomanager.android.domain.IncomePeriod
+import io.portfoliomanager.android.domain.LedgerBook
 import io.portfoliomanager.android.domain.LedgerTransaction
 import io.portfoliomanager.android.domain.QuarterlyReport
 import io.portfoliomanager.android.domain.Quote
 import io.portfoliomanager.android.domain.Snapshot
 import io.portfoliomanager.android.domain.StrategyGroup
+import io.portfoliomanager.android.domain.Subcategory
 import io.portfoliomanager.android.domain.SyncMeta
 import io.portfoliomanager.android.domain.TxType
 import java.time.Instant
 import java.util.Locale
+import java.util.UUID
 
 data class LedgerExtension(
     val ledgerSchemaVersion: Int = 1,
@@ -29,6 +33,8 @@ data class LedgerExtension(
     val accounts: List<Account> = emptyList(),
     val categories: List<Category> = emptyList(),
     val transactions: List<LedgerTransaction> = emptyList(),
+    val books: List<LedgerBook> = emptyList(),
+    val subcategories: List<Subcategory> = emptyList(),
 )
 
 data class PortfolioBackupBundle(
@@ -337,17 +343,50 @@ object PortfolioBackupCodec {
         return JsonValue.JsonObject(fields)
     }
 
-    private fun encodeLedgerExtension(extension: LedgerExtension): JsonValue = JsonValue.JsonObject(linkedMapOf(
-        "ledger_schema_version" to extension.ledgerSchemaVersion.toJsonValue(),
-        "sync_meta" to JsonValue.JsonObject(linkedMapOf(
-            "device_id" to extension.syncMeta.deviceId.toJsonValue(),
-            "last_sync_at" to nullableLong(extension.syncMeta.lastSyncAt),
-            "schema_version" to extension.syncMeta.schemaVersion.toJsonValue(),
-            "theme_id" to extension.syncMeta.themeId.toJsonValue(),
-        )),
-        "accounts" to JsonValue.JsonArray(extension.accounts.map(::encodeAccount)),
-        "categories" to JsonValue.JsonArray(extension.categories.map(::encodeCategory)),
-        "transactions" to JsonValue.JsonArray(extension.transactions.map(::encodeTransaction)),
+    private fun encodeLedgerExtension(extension: LedgerExtension): JsonValue {
+        val bookUuidById = extension.books.associate { it.id to it.uuid }
+        return JsonValue.JsonObject(linkedMapOf(
+            "ledger_schema_version" to extension.ledgerSchemaVersion.toJsonValue(),
+            "sync_meta" to JsonValue.JsonObject(linkedMapOf(
+                "device_id" to extension.syncMeta.deviceId.toJsonValue(),
+                "last_sync_at" to nullableLong(extension.syncMeta.lastSyncAt),
+                "schema_version" to extension.syncMeta.schemaVersion.toJsonValue(),
+                "theme_id" to extension.syncMeta.themeId.toJsonValue(),
+                "ui_density" to extension.syncMeta.uiDensity.toJsonValue(),
+                "active_book_id" to nullableLong(extension.syncMeta.activeBookId),
+            )),
+            "books" to JsonValue.JsonArray(extension.books.map(::encodeBook)),
+            "subcategories" to JsonValue.JsonArray(extension.subcategories.map(::encodeSubcategory)),
+            "accounts" to JsonValue.JsonArray(extension.accounts.map(::encodeAccount)),
+            "categories" to JsonValue.JsonArray(
+                extension.categories.map { encodeCategory(it, bookUuidById[it.bookId]) },
+            ),
+            "transactions" to JsonValue.JsonArray(
+                extension.transactions.map { tx ->
+                    encodeTransaction(tx, tx.bookId?.let { bookUuidById[it] })
+                },
+            ),
+        ))
+    }
+
+    private fun encodeBook(book: LedgerBook): JsonValue = JsonValue.JsonObject(linkedMapOf(
+        "id" to book.id.toJsonValue(),
+        "uuid" to book.uuid.toJsonValue(),
+        "name" to book.name.toJsonValue(),
+        "currency" to book.currency.toJsonValue(),
+        "sort_order" to book.sortOrder.toJsonValue(),
+        "updated_at" to book.updatedAt.toJsonValue(),
+        "deleted_at" to nullableLong(book.deletedAt),
+    ))
+
+    private fun encodeSubcategory(subcategory: Subcategory): JsonValue = JsonValue.JsonObject(linkedMapOf(
+        "id" to subcategory.id.toJsonValue(),
+        "uuid" to subcategory.uuid.toJsonValue(),
+        "category_id" to subcategory.categoryId.toJsonValue(),
+        "name" to subcategory.name.toJsonValue(),
+        "sort_order" to subcategory.sortOrder.toJsonValue(),
+        "updated_at" to subcategory.updatedAt.toJsonValue(),
+        "deleted_at" to nullableLong(subcategory.deletedAt),
     ))
 
     private fun encodeAccount(account: Account): JsonValue = JsonValue.JsonObject(linkedMapOf(
@@ -369,7 +408,7 @@ object PortfolioBackupCodec {
         "due_date" to account.dueDate.toJsonValue(),
     ))
 
-    private fun encodeCategory(category: Category): JsonValue = JsonValue.JsonObject(linkedMapOf(
+    private fun encodeCategory(category: Category, bookUuid: String?): JsonValue = JsonValue.JsonObject(linkedMapOf(
         "id" to category.id.toJsonValue(),
         "uuid" to category.uuid.toJsonValue(),
         "name" to category.name.toJsonValue(),
@@ -381,9 +420,11 @@ object PortfolioBackupCodec {
         "updated_at" to category.updatedAt.toJsonValue(),
         "deleted_at" to nullableLong(category.deletedAt),
         "card_bg_hex" to category.cardBgHex.toJsonValue(),
+        "book_id" to category.bookId.toJsonValue(),
+        "book_uuid" to nullableString(bookUuid),
     ))
 
-    private fun encodeTransaction(tx: LedgerTransaction): JsonValue = JsonValue.JsonObject(linkedMapOf(
+    private fun encodeTransaction(tx: LedgerTransaction, bookUuid: String?): JsonValue = JsonValue.JsonObject(linkedMapOf(
         "id" to tx.id.toJsonValue(),
         "uuid" to tx.uuid.toJsonValue(),
         "tx_type" to tx.txType.name.toJsonValue(),
@@ -402,6 +443,9 @@ object PortfolioBackupCodec {
         "updated_at" to tx.updatedAt.toJsonValue(),
         "deleted_at" to nullableLong(tx.deletedAt),
         "subcategory" to nullableString(tx.subcategory),
+        "book_id" to nullableLong(tx.bookId),
+        "book_uuid" to nullableString(bookUuid),
+        "account_amount" to nullableDouble(tx.accountAmount),
     ))
 
     // ---- decoding ----
@@ -614,14 +658,198 @@ object PortfolioBackupCodec {
             lastSyncAt = syncNode.lng("last_sync_at"),
             schemaVersion = syncNode.lng("schema_version")?.toInt() ?: ledgerVersion,
             themeId = syncNode.str("theme_id")?.takeIf { it.isNotBlank() } ?: "classic_yellow",
+            uiDensity = syncNode.str("ui_density")?.takeIf { it.isNotBlank() } ?: "compact",
+            activeBookId = syncNode.lng("active_book_id"),
         )
-        return LedgerExtension(
+        val books = rows(obj, "books").mapIndexed { index, row -> decodeBook(row, index) }
+        val bookIdByUuid = books.associate { it.uuid to it.id }
+        val bookIds = books.mapTo(HashSet()) { it.id }
+        val fallbackBookId = books.firstOrNull { it.uuid == LedgerBook.DEFAULT_UUID && it.deletedAt == null }?.id
+            ?: books.firstOrNull { it.deletedAt == null }?.id
+            ?: books.firstOrNull { it.uuid == LedgerBook.DEFAULT_UUID }?.id
+            ?: books.firstOrNull()?.id
+            ?: 1L
+        val subcategories = rows(obj, "subcategories").mapIndexed { index, row ->
+            decodeSubcategory(row, index)
+        }
+        val categories = rows(obj, "categories").mapIndexed { index, row ->
+            decodeCategory(row, index, bookIdByUuid, bookIds, fallbackBookId)
+        }
+        val transactions = rows(obj, "transactions").mapIndexed { index, row ->
+            decodeTransaction(row, index, bookIdByUuid, bookIds, fallbackBookId)
+        }
+        val extension = LedgerExtension(
             ledgerSchemaVersion = ledgerVersion,
             syncMeta = syncMeta,
             accounts = rows(obj, "accounts").mapIndexed { index, row -> decodeAccount(row, index) },
-            categories = rows(obj, "categories").mapIndexed { index, row -> decodeCategory(row, index) },
-            transactions = rows(obj, "transactions").mapIndexed { index, row -> decodeTransaction(row, index) },
+            categories = categories,
+            transactions = transactions,
+            books = books,
+            subcategories = subcategories,
         )
+        return if (ledgerVersion < 2 || books.isEmpty()) normalizeLegacyExtension(extension) else extension
+    }
+
+    private fun decodeBook(row: JsonValue.JsonObject, index: Int): LedgerBook {
+        val context = "ledger_extension.books[$index]"
+        return LedgerBook(
+            id = requiredLong(row, "id", context),
+            uuid = requiredString(row, "uuid", context),
+            name = row.str("name") ?: LedgerBook.DEFAULT_NAME,
+            currency = (row.str("currency") ?: LedgerBook.DEFAULT_CURRENCY).uppercase(Locale.ROOT),
+            sortOrder = row.lng("sort_order")?.toInt() ?: 0,
+            updatedAt = row.lng("updated_at") ?: 0L,
+            deletedAt = row.lng("deleted_at"),
+        )
+    }
+
+    private fun decodeSubcategory(row: JsonValue.JsonObject, index: Int): Subcategory {
+        val context = "ledger_extension.subcategories[$index]"
+        return Subcategory(
+            id = requiredLong(row, "id", context),
+            uuid = requiredString(row, "uuid", context),
+            categoryId = requiredLong(row, "category_id", context),
+            name = requiredString(row, "name", context),
+            sortOrder = row.lng("sort_order")?.toInt() ?: 0,
+            updatedAt = row.lng("updated_at") ?: 0L,
+            deletedAt = row.lng("deleted_at"),
+        )
+    }
+
+    /** 旧版 v1 备份兼容：按 v5->v6 同一口径补全默认账本、按币种分本、映射分类与二级分类种子。 */
+    private fun normalizeLegacyExtension(extension: LedgerExtension): LedgerExtension {
+        val books = extension.books.toMutableList()
+        val defaultBook = books.firstOrNull { it.uuid == LedgerBook.DEFAULT_UUID } ?: LedgerBook(
+            id = (books.maxOfOrNull { it.id } ?: 0L) + 1L,
+            uuid = LedgerBook.DEFAULT_UUID,
+            name = LedgerBook.DEFAULT_NAME,
+            currency = LedgerBook.DEFAULT_CURRENCY,
+            sortOrder = 0,
+        ).also { books += it }
+        val defaultBookId = defaultBook.id
+
+        var nextCategoryId = (extension.categories.maxOfOrNull { it.id } ?: 0L) + 1L
+        val categories = extension.categories.map { it.copy(bookId = defaultBookId) }.toMutableList()
+        val sourceCategories = categories.toList()
+        val originCategoryId = HashMap<Long, Long>()
+        for (source in sourceCategories) originCategoryId[source.id] = source.id
+        val historicalSubNames = HashMap<Long, LinkedHashSet<String>>()
+        for (tx in extension.transactions) {
+            val categoryId = tx.categoryId ?: continue
+            val sub = tx.subcategory?.trim().orEmpty()
+            if (sub.isEmpty()) continue
+            historicalSubNames.getOrPut(categoryId) { LinkedHashSet() } += sub
+        }
+
+        val currencyCodes = LinkedHashSet<String>()
+        for (tx in extension.transactions) {
+            if (tx.deletedAt != null) continue
+            if (tx.txType == TxType.TRANSFER) continue
+            val code = tx.currency.trim().uppercase(Locale.ROOT)
+            if (code.isNotEmpty() && code != LedgerBook.DEFAULT_CURRENCY) currencyCodes += code
+        }
+        val categoryMapsByCurrency = HashMap<String, Map<Long, Long>>()
+        val bookIdByCurrency = HashMap<String, Long>()
+        for (code in currencyCodes) {
+            val existing = books.firstOrNull { it.uuid == "book-migrated-$code" }
+            val book = existing ?: LedgerBook(
+                id = (books.maxOfOrNull { it.id } ?: 0L) + 1L,
+                uuid = "book-migrated-$code",
+                name = currencyBookName(code),
+                currency = code,
+                sortOrder = books.size,
+            ).also { books += it }
+            bookIdByCurrency[code] = book.id
+            val map = LinkedHashMap<Long, Long>()
+            if (existing == null) {
+                for (source in sourceCategories) {
+                    val copy = source.copy(
+                        id = nextCategoryId++,
+                        uuid = UUID.randomUUID().toString(),
+                        bookId = book.id,
+                    )
+                    categories += copy
+                    originCategoryId[copy.id] = source.id
+                    map[source.id] = copy.id
+                }
+            } else {
+                for (source in sourceCategories) {
+                    val match = categories.firstOrNull {
+                        it.bookId == book.id && it.name == source.name && it.txType == source.txType &&
+                            (it.deletedAt != null) == (source.deletedAt != null)
+                    } ?: source.copy(
+                        id = nextCategoryId++,
+                        uuid = UUID.randomUUID().toString(),
+                        bookId = book.id,
+                    ).also { categories += it }
+                    originCategoryId[match.id] = source.id
+                    map[source.id] = match.id
+                }
+            }
+            categoryMapsByCurrency[code] = map
+        }
+
+        val bookIds = books.mapTo(HashSet()) { it.id }
+        val transactions = extension.transactions.map { tx ->
+            if (tx.txType == TxType.TRANSFER) {
+                tx.copy(bookId = null, accountAmount = null)
+            } else {
+                val code = tx.currency.trim().uppercase(Locale.ROOT)
+                val mappedBookId = bookIdByCurrency[code]
+                val mappedCategoryId = tx.categoryId?.let { categoryMapsByCurrency[code]?.get(it) }
+                tx.copy(
+                    bookId = mappedBookId ?: tx.bookId?.takeIf { it in bookIds } ?: defaultBookId,
+                    categoryId = mappedCategoryId ?: tx.categoryId,
+                )
+            }
+        }
+
+        val subcategories = extension.subcategories.toMutableList()
+        var nextSubcategoryId = (subcategories.maxOfOrNull { it.id } ?: 0L) + 1L
+        val existingSubNames = HashMap<Long, MutableSet<String>>()
+        for (sub in subcategories) {
+            existingSubNames.getOrPut(sub.categoryId) { HashSet() } += sub.name.trim()
+        }
+        for (category in categories) {
+            val desired = LinkedHashSet<String>()
+            desired += DefaultCatalog.subcategoriesFor(category.name)
+            originCategoryId[category.id]?.let { origin ->
+                historicalSubNames[origin]?.let { desired += it }
+            }
+            for (tx in transactions) {
+                if (tx.categoryId != category.id) continue
+                val sub = tx.subcategory?.trim().orEmpty()
+                if (sub.isNotEmpty()) desired += sub
+            }
+            val existing = existingSubNames.getOrPut(category.id) { HashSet() }
+            var sortOrder = subcategories.count { it.categoryId == category.id }
+            for (name in desired) {
+                if (name in existing) continue
+                subcategories += Subcategory(
+                    id = nextSubcategoryId++,
+                    uuid = UUID.randomUUID().toString(),
+                    categoryId = category.id,
+                    name = name,
+                    sortOrder = sortOrder++,
+                )
+                existing += name
+            }
+        }
+
+        val activeBookId = extension.syncMeta.activeBookId?.takeIf { it in bookIds } ?: defaultBookId
+        return extension.copy(
+            ledgerSchemaVersion = 2,
+            syncMeta = extension.syncMeta.copy(activeBookId = activeBookId),
+            categories = categories,
+            transactions = transactions,
+            books = books,
+            subcategories = subcategories,
+        )
+    }
+
+    private fun currencyBookName(code: String): String {
+        val display = DefaultCatalog.currencies.firstOrNull { it.code == code }?.displayName
+        return if (display != null) "${display}账本" else "${code}账本"
     }
 
     private fun decodeAccount(row: JsonValue.JsonObject, index: Int): Account {
@@ -649,10 +877,19 @@ object PortfolioBackupCodec {
         )
     }
 
-    private fun decodeCategory(row: JsonValue.JsonObject, index: Int): Category {
+    private fun decodeCategory(
+        row: JsonValue.JsonObject,
+        index: Int,
+        bookIdByUuid: Map<String, Long>,
+        bookIds: Set<Long>,
+        fallbackBookId: Long,
+    ): Category {
         val context = "ledger_extension.categories[$index]"
         val rawType = requiredString(row, "tx_type", context)
         val txType = parseTxType(rawType, context)
+        val bookId = row.str("book_uuid")?.let { bookIdByUuid[it] }
+            ?: row.lng("book_id")?.takeIf { it in bookIds }
+            ?: fallbackBookId
         return Category(
             id = requiredLong(row, "id", context),
             uuid = requiredString(row, "uuid", context),
@@ -665,16 +902,27 @@ object PortfolioBackupCodec {
             updatedAt = row.lng("updated_at") ?: 0L,
             deletedAt = row.lng("deleted_at"),
             cardBgHex = row.str("card_bg_hex")?.takeIf { it.isNotBlank() } ?: "#FFF9EB",
+            bookId = bookId,
         )
     }
 
-    private fun decodeTransaction(row: JsonValue.JsonObject, index: Int): LedgerTransaction {
+    private fun decodeTransaction(
+        row: JsonValue.JsonObject,
+        index: Int,
+        bookIdByUuid: Map<String, Long>,
+        bookIds: Set<Long>,
+        fallbackBookId: Long,
+    ): LedgerTransaction {
         val context = "ledger_extension.transactions[$index]"
         val rawType = requiredString(row, "tx_type", context)
+        val txType = parseTxType(rawType, context)
+        val bookId = row.str("book_uuid")?.let { bookIdByUuid[it] }
+            ?: row.lng("book_id")?.takeIf { it in bookIds }
+            ?: if (txType == TxType.TRANSFER) null else fallbackBookId
         return LedgerTransaction(
             id = requiredLong(row, "id", context),
             uuid = requiredString(row, "uuid", context),
-            txType = parseTxType(rawType, context),
+            txType = txType,
             accountId = requiredLong(row, "account_id", context),
             toAccountId = row.lng("to_account_id"),
             categoryId = row.lng("category_id"),
@@ -690,6 +938,10 @@ object PortfolioBackupCodec {
             updatedAt = row.lng("updated_at") ?: 0L,
             deletedAt = row.lng("deleted_at"),
             subcategory = row.str("subcategory")?.takeIf { it.isNotBlank() },
+            bookId = if (txType == TxType.TRANSFER) null else bookId,
+            accountAmount = if (txType == TxType.TRANSFER) null else row.dbl("account_amount")?.takeIf {
+                it.isFinite() && it > 0.0
+            },
         )
     }
 

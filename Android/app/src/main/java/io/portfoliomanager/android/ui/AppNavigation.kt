@@ -117,6 +117,7 @@ fun AppNavigation(
     var calculatorRequest by remember { mutableStateOf<CalculatorEntryRequest?>(null) }
     var showLanSync by remember { mutableStateOf(false) }
     var showDailyNavHistory by remember { mutableStateOf(false) }
+    var showGlobalTransfer by remember { mutableStateOf(false) }
     var csvReport by remember { mutableStateOf<CsvImportReport?>(null) }
     var xlsxReport by remember { mutableStateOf<XlsxImportReport?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -161,11 +162,34 @@ fun AppNavigation(
                 0 -> HomeScreen(
                     state = state,
                     listState = homeListState,
-                    onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
                     onCyclePeriod = { viewModel.cycleHomePeriod() },
                     onShiftAnchor = { delta -> viewModel.shiftHomeAnchor(delta) },
                     onOpenEntry = { request -> calculatorRequest = request },
                     onOpenDailyNavHistory = { showDailyNavHistory = true },
+                    onSelectBook = { bookId -> viewModel.selectBook(bookId) },
+                    onCreateBook = { name, currency, copyFrom ->
+                        viewModel.createBook(name, currency, copyFrom)
+                    },
+                    onRenameBook = { bookId, name -> viewModel.renameBook(bookId, name) },
+                    onReorderBooks = { ids -> viewModel.reorderBooks(ids) },
+                    onDeleteBook = { bookId -> viewModel.deleteBook(bookId) },
+                    onSaveCategory = { category, pendingSubs ->
+                        viewModel.saveCategory(category, pendingSubs)
+                    },
+                    onReorderCategories = { txType, ids -> viewModel.reorderCategories(txType, ids) },
+                    onDeleteCategory = { categoryId -> viewModel.deleteCategory(categoryId) },
+                    onRestoreDefaultCategories = { txType ->
+                        viewModel.restoreDefaultCategories(txType)
+                    },
+                    onSaveSubcategory = { categoryId, name, existingId ->
+                        viewModel.saveSubcategory(categoryId, name, existingId)
+                    },
+                    onReorderSubcategories = { categoryId, ids ->
+                        viewModel.reorderSubcategories(categoryId, ids)
+                    },
+                    onDeleteSubcategory = { subcategoryId ->
+                        viewModel.deleteSubcategory(subcategoryId)
+                    },
                 )
                 1 -> AccountsScreen(
                     state = state,
@@ -201,12 +225,18 @@ fun AppNavigation(
                         viewModel.assignAssetsToStrategyGroup(keys, groupId)
                     },
                     onOpenDailyNavHistory = { showDailyNavHistory = true },
+                    onMoveAssetToStrategyGroup = { assetKey, targetGroupId, orderedKeys ->
+                        viewModel.moveAssetToStrategyGroup(assetKey, targetGroupId, orderedKeys)
+                    },
+                    onDeleteTransaction = { id -> viewModel.deleteTransaction(id) },
+                    onEditTransaction = { transaction ->
+                        calculatorRequest = CalculatorEntryRequest(existing = transaction)
+                    },
                 )
                 2 -> DetailsScreen(
                     state = state,
                     recordsListState = detailsRecordsListState,
                     chartsListState = detailsChartsListState,
-                    onSetDisplayCurrency = { code -> viewModel.setDisplayCurrency(code) },
                     onShiftMonth = { delta -> viewModel.shiftMonth(delta) },
                     onSelectDate = { date -> viewModel.selectCalendarDate(date) },
                     onSetSearchQuery = { query -> viewModel.setSearchQuery(query) },
@@ -214,6 +244,13 @@ fun AppNavigation(
                     onEditTransaction = { transaction ->
                         calculatorRequest = CalculatorEntryRequest(existing = transaction)
                     },
+                    onSelectBook = { bookId -> viewModel.selectBook(bookId) },
+                    onCreateBook = { name, currency, copyFrom ->
+                        viewModel.createBook(name, currency, copyFrom)
+                    },
+                    onRenameBook = { bookId, name -> viewModel.renameBook(bookId, name) },
+                    onReorderBooks = { ids -> viewModel.reorderBooks(ids) },
+                    onDeleteBook = { bookId -> viewModel.deleteBook(bookId) },
                 )
                 else -> SettingsScreen(
                     state = state,
@@ -292,6 +329,13 @@ fun AppNavigation(
                         viewModel.deleteTransaction(transaction.id)
                         calculatorRequest = null
                     },
+                    onSaveSubcategory = { categoryId, name, existingId ->
+                        viewModel.saveSubcategory(categoryId, name, existingId)
+                    },
+                    onOpenTransfer = {
+                        calculatorRequest = null
+                        showGlobalTransfer = true
+                    },
                 )
             }
         }
@@ -312,6 +356,16 @@ fun AppNavigation(
         DailyNavHistoryDialog(
             state = state,
             onDismiss = { showDailyNavHistory = false },
+        )
+    }
+
+    if (showGlobalTransfer) {
+        TransferSheet(
+            state = state,
+            onDismiss = { showGlobalTransfer = false },
+            onSave = { transaction, onDone ->
+                viewModel.saveTransaction(transaction) { result -> onDone(result.isSuccess) }
+            },
         )
     }
 

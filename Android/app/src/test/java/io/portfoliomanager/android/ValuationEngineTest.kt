@@ -626,4 +626,59 @@ class ValuationEngineTest {
         assertEquals(5000.0, year[1].amountCny, 1e-9)
         assertEquals(140.0, year[2].amountCny, 1e-9)
     }
+
+    @Test
+    fun accountAmountOverridesFxConversionForExpenseAndIncomeOnly() {
+        val usdAccount = account(1, AccountType.DEBIT, "USD", 100.0)
+        val transactions = listOf(
+            tx(1, TxType.EXPENSE, 1, 720.0, "CNY", date = "2026-03-01").copy(accountAmount = 90.0),
+            tx(2, TxType.INCOME, 1, 72.0, "CNY", date = "2026-03-02").copy(accountAmount = 5.0),
+            tx(3, TxType.EXPENSE, 1, 720.0, "CNY", date = "2026-03-03"),
+            // Non-positive accountAmount falls back to FX conversion.
+            tx(4, TxType.EXPENSE, 1, 72.0, "CNY", date = "2026-03-04").copy(accountAmount = 0.0),
+        )
+        val result = ValuationEngine.accountBalances(listOf(usdAccount), transactions, fx)
+        val balance = result.byAccountId(1)!!
+        // 100 - 90 + 5 - (720/7=102.857...) - (72/7=10.285...)
+        assertEquals(100.0 - 90.0 + 5.0 - 720.0 / 7.0 - 72.0 / 7.0, balance.balance, 1e-9)
+        assertTrue(result.missingFxCurrencies.isEmpty())
+
+        // Explicit accountAmount avoids missing-FX warnings for foreign currency edges.
+        val missing = ValuationEngine.accountBalances(
+            listOf(usdAccount),
+            listOf(tx(5, TxType.EXPENSE, 1, 100.0, "MOCK").copy(accountAmount = 25.0)),
+            mapOf("USD" to 7.0),
+        )
+        assertEquals(75.0, missing.byAccountId(1)!!.balance, 1e-9)
+        assertTrue(missing.missingFxCurrencies.isEmpty())
+    }
+
+    @Test
+    fun monthlyAndCategoryTotalsFilterByBookIdWhileTransfersStayExcluded() {
+        val categories = listOf(
+            category(1, "虚构餐饮", TxType.EXPENSE).copy(bookId = 1L),
+            category(2, "虚构餐饮二", TxType.EXPENSE).copy(bookId = 2L),
+        )
+        val transactions = listOf(
+            tx(1, TxType.EXPENSE, 1, 100.0, "CNY", date = "2026-03-01", categoryId = 1).copy(bookId = 1L),
+            tx(2, TxType.EXPENSE, 1, 200.0, "CNY", date = "2026-03-02", categoryId = 2).copy(bookId = 2L),
+            tx(3, TxType.TRANSFER, 1, 900.0, "CNY", date = "2026-03-03", toAccountId = 2).copy(bookId = null),
+            tx(4, TxType.EXPENSE, 1, 50.0, "CNY", date = "2026-03-04", categoryId = 1).copy(bookId = 1L, deletedAt = 1L),
+        )
+        val book1 = ValuationEngine.monthlySummary(transactions, categories, 2026, 3, fx, bookId = 1L)
+        assertEquals(100.0, book1.expenseCny, 1e-9)
+        assertEquals(0.0, book1.incomeCny, 1e-9)
+        val book2 = ValuationEngine.monthlySummaryNormalized(
+            transactions, categories, 2026, 3, ValuationEngine.normalizeFxRates(fx), bookId = 2L,
+        )
+        assertEquals(200.0, book2.expenseCny, 1e-9)
+        val allBooks = ValuationEngine.monthlySummary(transactions, categories, 2026, 3, fx)
+        assertEquals(300.0, allBooks.expenseCny, 1e-9)
+
+        val totalsBook2 = ValuationEngine.computeCategoryTotalsForPeriod(
+            HomePeriod.MONTH, "2026-03-10", categories, transactions, fx, bookId = 2L,
+        )
+        assertEquals(0.0, totalsBook2.first { it.category.id == 1L }.amountCny, 1e-9)
+        assertEquals(200.0, totalsBook2.first { it.category.id == 2L }.amountCny, 1e-9)
+    }
 }
